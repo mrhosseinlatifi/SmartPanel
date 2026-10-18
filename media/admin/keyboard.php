@@ -213,6 +213,7 @@ $key_admin['product_edit_option'] = [
     'service' => 'ایدی سرویس 🔑',
     'pattern' => 'الگو-پترن 🔤',
     'type' => "نوع سرویس 🎯",
+    'sort' => "چینش ⚙️",
 ];
 
 /** Payment Panel */
@@ -435,6 +436,9 @@ $key_admin['sort_price'] = "قیمت 💰";
 $key_admin['sort_date'] = "تاریخ 📅";
 $key_admin['not_set'] = "تنظیم نشده ❌";
 $key_admin['back_to_menu'] = "بازگشت به منو ⬅️";
+$key_admin['custom_sort_reset'] = "استفاده از تنظیم کلی ♻️";
+$key_admin['custom_sort_default'] = "پیش‌فرض";
+$key_admin['custom_sort_rows'] = "چینش ردیف‌ها 📋";
 
 $key_admin['userinfo_payments'] = "پرداختی‌های کاربر 💳";
 $key_admin['userinfo_transactions'] = "تراکنش‌های کاربر 🔄";
@@ -1109,7 +1113,7 @@ trait keyboard_admin
                     $button['name'] = json_decode($button['name']);
                     $buttons[] = [['text' => $button['name']]];
                 }
-                $buttons = row_chunk($buttons, $displaySettings['row']);
+                $buttons = row_chunk($buttons, display_rows($displaySettings, $result));
                 if ($categorycount > $displaySettings['page']) {
                     if ($previousIndex < 0) {
                         $buttons[] = [['text' => $key_admin['next_page']]];
@@ -1139,7 +1143,7 @@ trait keyboard_admin
                     $button['name'] = json_decode($button['name']);
                     $buttons[] = [['text' => $button['name']]];
                 }
-                $buttons = row_chunk($buttons, $displaySettings['row']);
+                $buttons = row_chunk($buttons, display_rows($displaySettings, $result));
                 if ($productcount > $displaySettings['page']) {
                     if ($previousIndex < 0) {
                         $buttons[] = [['text' => $key_admin['next_page']]];
@@ -1179,6 +1183,7 @@ trait keyboard_admin
                         $t = [
                             'keyboard' => [
                                 [['text' => $key_admin['product_edit_option']['delete']], ['text' => $key_admin['product_edit_option']['name']], ['text' => $key_admin['product_edit_option']['ordering']]],
+                                [['text' => $key_admin['product_edit_option']['sort']]],
                                 [['text' => $key_admin['back_admin']], ['text' => $key_admin['back_admin_before']]],
                             ],
                         ];
@@ -1187,6 +1192,7 @@ trait keyboard_admin
                         $t = [
                             'keyboard' => [
                                 [['text' => $key_admin['product_edit_option']['delete']], ['text' => $key_admin['product_edit_option']['name']], ['text' => $key_admin['product_edit_option']['ordering']]],
+                                [['text' => $key_admin['product_edit_option']['sort']]],
                                 [['text' => $key_admin['back_admin']], ['text' => $key_admin['back_admin_before']]],
                             ],
                         ];
@@ -1535,6 +1541,42 @@ trait keyboard_admin
                         [['text' => $key_admin['display_settings']['sort_order'] . ' | ' . $key_admin['display_settings']['product'] . ' | ' . $key_admin['display_settings']['sort_by'], 'callback_data' => 'fyk']],
                         [['text' => $sort_product_by, 'callback_data' => 'adminchkey_sort_product_by'], ['text' => $sort_product, 'callback_data' => 'adminchkey_sort_product']],
                         [['text' => $key_admin['update'], 'callback_data' => 'adminchkey_update_row'], ['text' => $key_admin['close_list'], 'callback_data' => 'backadmin']],
+                    ]
+                ];
+                break;
+            case 'custom_sort_show':
+                $id = $data[0];
+                $type = $data[1];
+                $item = $data[2];
+                $row_text = $data[3];
+                $row_custom = $data[4];
+
+                $labels = ($type == 'product')
+                    ? ['price' => $key_admin['sort_price'], 'id' => $key_admin['sort_date'], 'name' => $key_admin['sort_name'], 'ordering' => $key_admin['sort_custom']]
+                    : ['id' => $key_admin['sort_id'], 'name' => $key_admin['sort_name'], 'ordering' => $key_admin['sort_custom']];
+
+                $by = [];
+                foreach ($labels as $value => $label) {
+                    $mark = (($item['sort_by'] ?? null) === $value) ? '✅ ' : '';
+                    $by[] = ['text' => $mark . $label, 'callback_data' => 'admincsort_by_' . $id . '_' . $value];
+                }
+
+                $order = [];
+                foreach (['ASC' => $key_admin['sort_asc'], 'DESC' => $key_admin['sort_desc']] as $value => $label) {
+                    $mark = (($item['sort'] ?? null) === $value) ? '✅ ' : '';
+                    $order[] = ['text' => $mark . $label, 'callback_data' => 'admincsort_ord_' . $id . '_' . $value];
+                }
+
+                $t = [
+                    'inline_keyboard' => [
+                        [['text' => $key_admin['display_settings']['sort_by'], 'callback_data' => 'fyk']],
+                        $by,
+                        [['text' => $key_admin['display_settings']['sort_order'], 'callback_data' => 'fyk']],
+                        $order,
+                        [['text' => $key_admin['custom_sort_rows'], 'callback_data' => 'fyk']],
+                        [['text' => ($row_custom ? '✅ ' : '') . $row_text . ' ✏️', 'callback_data' => 'admincsort_row_' . $id]],
+                        [['text' => $key_admin['custom_sort_reset'], 'callback_data' => 'admincsort_reset_' . $id]],
+                        [['text' => $key_admin['close_panel'], 'callback_data' => 'close_panel']],
                     ]
                 ];
                 break;

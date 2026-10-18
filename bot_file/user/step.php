@@ -419,7 +419,7 @@ function user_step()
             case 'charge_1':
                 $result = $db->get('gift_code', '*', ['status' => 1, 'code' => $text, 'type' => 'fix']);
                 if ($result) {
-                    $ids = json_decode($result['ids'], true) ?: [];
+                    $ids = json_decode($result['ids'] ?? '', true) ?: [];
                     if (!in_array($fid, $ids)) {
                         $claim = $db->update('gift_code', ['count[-]' => 1], [
                             'id' => $result['id'],
@@ -429,7 +429,7 @@ function user_step()
 
                         if ($claim && $claim->rowCount() > 0) {
                             $fresh = $db->get('gift_code', '*', ['id' => $result['id']]);
-                            $freshIds = json_decode($fresh['ids'], true) ?: [];
+                            $freshIds = json_decode($fresh['ids'] ?? '', true) ?: [];
 
                             if (in_array($fid, $freshIds)) {
                                 $db->update('gift_code', ['count[+]' => 1], ['id' => $result['id']]);

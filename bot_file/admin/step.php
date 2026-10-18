@@ -999,6 +999,7 @@ function admin_steps()
                                 switch ($str) {
                                     case 'delete':
                                         $db->delete('products', ['api' => $admin_data['api_name']]);
+                                        cleanup_product_settings();
                                         break;
                                     case 'off':
                                         $db->update('products', ['status' => 0], ['api' => $admin_data['api_name']]);
@@ -2017,6 +2018,43 @@ function admin_steps()
             break;
 
 
+        case 'custom_sort_row':
+            $admin_data = json_decode($admin['data'], true) ?: [];
+            $csort = $admin_data['csort'] ?? null;
+            if (!$csort) {
+                admin_step('products');
+                sm_admin(['products_1'], ['products_panel']);
+                break;
+            }
+
+            $text = convertnumber($text);
+            if ($text != $key_admin['back_admin_before']) {
+                if (trim($text) === '0') {
+                    set_category_setting($csort['id'], 'row', null);
+                } else {
+                    $rows = parse_rows($text);
+                    if (!$rows) {
+                        sm_admin(['custom_sort_row_error']);
+                        break;
+                    }
+                    set_category_setting($csort['id'], 'row', js($rows));
+                }
+
+                $panel = custom_sort_panel($csort['id']);
+                if ($panel) {
+                    edt_admin($panel['text'], $panel['keyboard'], $csort['msgid']);
+                }
+                $bot->delete_msg($fid, $message_id);
+            }
+
+            # back to where the admin was (e.g. category edit menu)
+            if ($csort['prompt']) {
+                $bot->delete_msg($fid, $csort['prompt']);
+            }
+            unset($admin_data['csort']);
+            admin_data(['step' => $csort['step'], 'data[JSON]' => $admin_data]);
+            break;
+
         case 'add_product':
             if ($text == $key_admin['back_admin_before']) {
                 admin_step('products');
@@ -2777,6 +2815,17 @@ function admin_steps()
                         sm_admin(['edit_info', 'delete', 0], ['ok_admin_panel']);
                         break;
 
+                    case $key_admin['product_edit_option']['sort']:
+                        if ($type != 'product') {
+                            $panel = custom_sort_panel($admin_data['id']);
+                            if ($panel) {
+                                sm_admin($panel['text'], $panel['keyboard']);
+                            } else {
+                                sm_admin(['edit_shop_error_2']);
+                            }
+                        }
+                        break;
+
                     default:
                         if ($type == 'product') {
                             switch ($text) {
@@ -2930,6 +2979,7 @@ function admin_steps()
                         if ($text == $key_admin['ok_admin']) {
                             if ($type == 'product') {
                                 $db->delete('products', ['id' => $id]);
+                                delete_product_settings($id);
                                 admin_step('products');
                                 sm_admin(['ok_delete_products'], ['products_panel']);
                             } else {
@@ -2945,6 +2995,8 @@ function admin_steps()
                                     $db->delete('products', ['category_id' => $id]);
                                     $db->delete('categories', ['id' => $id]);
                                 }
+                                cleanup_category_settings();
+                                cleanup_product_settings();
                                 admin_step('products');
                                 sm_admin(['ok_delete_products'], ['products_panel']);
                             }
@@ -3212,6 +3264,8 @@ function admin_steps()
                         }
                         break;
                 }
+                cleanup_category_settings();
+                cleanup_product_settings();
                 admin_step('products');
                 sm_admin(['delete_all_3'], ['products_panel']);
             }

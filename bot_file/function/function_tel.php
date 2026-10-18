@@ -906,6 +906,284 @@ function mention_id(string $id, ?string $name = null)
     return "<a href = 'tg://user?id=$id'>" . escapeHtml($name) . "</a>";
 }
 
+/*
+ * Extra settings for categories / products (key/value):
+ * one row per (item id, setting_key) in category_settings / product_settings.
+ * New settings need no schema change, just a new setting_key.
+ * Complex values (arrays) should be stored as JSON strings by the caller.
+ */
+
+# entity => [settings table, id column, source table]
+function meta_settings_config(string $entity): array
+{
+    $config = [
+        'category' => ['table' => 'category_settings', 'column' => 'category_id', 'source' => 'categories'],
+        'product' => ['table' => 'product_settings', 'column' => 'product_id', 'source' => 'products'],
+    ];
+    return $config[$entity];
+}
+
+# only checks that the table exists (checked once per request); schema is never changed here.
+# missing table = settings are ignored and defaults are used. create it manually (see migrate.php).
+function meta_settings_ready(string $entity): bool
+{
+    global $db;
+    static $exists = [];
+
+    if (!isset($exists[$entity])) {
+        $c = meta_settings_config($entity);
+        $result = $db->query(
+            'SELECT COUNT(*) AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table_name',
+            [':table_name' => prefix . $c['table']]
+        );
+        $rows = $result ? $result->fetchAll(PDO::FETCH_ASSOC) : [];
+        $exists[$entity] = !empty($rows[0]['c']);
+    }
+
+    return $exists[$entity];
+}
+
+# all settings of an item as [setting_key => setting_value]
+function get_meta_settings(string $entity, int $id): array
+{
+    global $db, $meta_settings_cache;
+    $c = meta_settings_config($entity);
+
+    if (!isset($meta_settings_cache[$entity][$id])) {
+        $rows = meta_settings_ready($entity)
+            ? $db->select($c['table'], ['setting_key', 'setting_value'], [$c['column'] => $id])
+            : [];
+        $meta_settings_cache[$entity][$id] = array_column($rows ?: [], 'setting_value', 'setting_key');
+    }
+
+    return $meta_settings_cache[$entity][$id];
+}
+
+function get_meta_setting(string $entity, int $id, string $key, $default = null)
+{
+    return get_meta_settings($entity, $id)[$key] ?? $default;
+}
+
+# null or '' removes the setting (= back to default)
+function set_meta_setting(string $entity, int $id, string $key, $value): void
+{
+    global $db, $meta_settings_cache;
+    $c = meta_settings_config($entity);
+
+    if (!meta_settings_ready($entity)) {
+        return;
+    }
+
+    if ($value === null || $value === '') {
+        $db->delete($c['table'], [$c['column'] => $id, 'setting_key' => $key]);
+    } else {
+        # no <...> after UPDATE: Medoo raw treats "UPDATE <name>" as a table and adds the prefix
+        $db->query(
+            "INSERT INTO <{$c['table']}> (<{$c['column']}>, <setting_key>, <setting_value>) VALUES (:id, :setting_key, :setting_value)
+            ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)",
+            [':id' => $id, ':setting_key' => $key, ':setting_value' => (string) $value]
+        );
+    }
+
+    unset($meta_settings_cache[$entity][$id]);
+}
+
+# remove one key, or all keys of an item when $key is null
+function delete_meta_settings(string $entity, int $id, ?string $key = null): void
+{
+    global $db, $meta_settings_cache;
+    $c = meta_settings_config($entity);
+
+    if (!meta_settings_ready($entity)) {
+        return;
+    }
+
+    $where = [$c['column'] => $id];
+    if ($key !== null) {
+        $where['setting_key'] = $key;
+    }
+    $db->delete($c['table'], $where);
+
+    unset($meta_settings_cache[$entity][$id]);
+}
+
+# remove settings of items that no longer exist (call after deleting categories/products)
+function cleanup_meta_settings(string $entity): void
+{
+    global $db, $meta_settings_cache;
+    $c = meta_settings_config($entity);
+
+    if (!meta_settings_ready($entity)) {
+        return;
+    }
+
+    $db->query("DELETE FROM <{$c['table']}> WHERE <{$c['column']}> NOT IN (SELECT <id> FROM <{$c['source']}>)");
+    $meta_settings_cache[$entity] = [];
+}
+
+# category shortcuts
+function get_category_settings(int $category_id): array
+{
+    return get_meta_settings('category', $category_id);
+}
+function get_category_setting(int $category_id, string $key, $default = null)
+{
+    return get_meta_setting('category', $category_id, $key, $default);
+}
+function set_category_setting(int $category_id, string $key, $value): void
+{
+    set_meta_setting('category', $category_id, $key, $value);
+}
+function delete_category_settings(int $category_id, ?string $key = null): void
+{
+    delete_meta_settings('category', $category_id, $key);
+}
+function cleanup_category_settings(): void
+{
+    cleanup_meta_settings('category');
+}
+
+# product shortcuts
+function get_product_settings(int $product_id): array
+{
+    return get_meta_settings('product', $product_id);
+}
+function get_product_setting(int $product_id, string $key, $default = null)
+{
+    return get_meta_setting('product', $product_id, $key, $default);
+}
+function set_product_setting(int $product_id, string $key, $value): void
+{
+    set_meta_setting('product', $product_id, $key, $value);
+}
+function delete_product_settings(int $product_id, ?string $key = null): void
+{
+    delete_meta_settings('product', $product_id, $key);
+}
+function cleanup_product_settings(): void
+{
+    cleanup_meta_settings('product');
+}
+
+function custom_sort_options(string $type)
+{
+    return ($type == 'product') ? ['price', 'id', 'name', 'ordering'] : ['id', 'name', 'ordering'];
+}
+
+# override global sort with the per-category sort of the parent category (if set)
+function apply_custom_sort(array $displaySettings, $category_id, string $type)
+{
+    if (empty($category_id)) {
+        return $displaySettings;
+    }
+
+    $item = get_category_settings($category_id);
+    if (!$item) {
+        return $displaySettings;
+    }
+
+    if (isset($item['sort_by']) && in_array($item['sort_by'], custom_sort_options($type), true)) {
+        $displaySettings['sort_by'] = $item['sort_by'];
+    }
+    if (isset($item['sort']) && in_array($item['sort'], ['ASC', 'DESC'], true)) {
+        $displaySettings['sort'] = $item['sort'];
+    }
+
+    return $displaySettings;
+}
+
+# row layout like [1, 2, 2]: each number = buttons in that row (row_chunk loops forever on 0)
+function valid_rows($rows): bool
+{
+    if (!is_array($rows) || !$rows || count($rows) > 20) {
+        return false;
+    }
+    foreach ($rows as $n) {
+        if (!is_int($n) || $n < 1 || $n > 8) {
+            return false;
+        }
+    }
+    return true;
+}
+
+# admin input "1-2-2-3" (also , or space) => [1, 2, 2, 3] or null if invalid
+function parse_rows(string $text): ?array
+{
+    $parts = preg_split('/[\s,\-]+/', trim(convertnumber($text)), -1, PREG_SPLIT_NO_EMPTY);
+    foreach ($parts as $part) {
+        if (!ctype_digit($part)) {
+            return null;
+        }
+    }
+    $rows = array_map('intval', $parts);
+    return valid_rows($rows) ? $rows : null;
+}
+
+# per-category row layout for the content of a category, null = use global
+function category_rows($category_id): ?array
+{
+    if (empty($category_id)) {
+        return null;
+    }
+    $rows = json_decode(get_category_setting((int) $category_id, 'row', ''), true);
+    return valid_rows($rows) ? $rows : null;
+}
+
+# row layout for a list of categories/products: row of their parent category, else global
+function display_rows(array $displaySettings, $result)
+{
+    $parent = is_array($result) ? ($result[0]['category_id'] ?? null) : null;
+    return category_rows($parent) ?? $displaySettings['row'];
+}
+
+# sort applies to the children of a category: sub categories or products
+function custom_sort_type(int $category_id)
+{
+    global $db;
+    return $db->has('categories', ['category_id' => $category_id]) ? 'sub' : 'product';
+}
+
+# text + inline keyboard of the per-category sort panel (for sm_admin / edt_admin)
+function custom_sort_panel(int $category_id)
+{
+    global $db, $key_admin;
+
+    $category = $db->get('categories', ['id', 'name'], ['id' => $category_id]);
+    if (!$category) {
+        return null;
+    }
+
+    $type = custom_sort_type($category_id);
+    $item = get_category_settings($category_id);
+    $global = json_decode(get_option($type == 'sub' ? 'display_sub_category' : 'display_products'), true);
+
+    $by_labels = [
+        'price' => $key_admin['sort_price'],
+        'id' => ($type == 'product') ? $key_admin['sort_date'] : $key_admin['sort_id'],
+        'name' => $key_admin['sort_name'],
+        'ordering' => $key_admin['sort_custom'],
+    ];
+    $order_labels = ['ASC' => $key_admin['sort_asc'], 'DESC' => $key_admin['sort_desc']];
+
+    $by_text = isset($item['sort_by'])
+        ? $by_labels[$item['sort_by']]
+        : $key_admin['custom_sort_default'] . ' (' . ($by_labels[$global['sort_by']] ?? $key_admin['not_set']) . ')';
+    $order_text = isset($item['sort'])
+        ? $order_labels[$item['sort']]
+        : $key_admin['custom_sort_default'] . ' (' . ($order_labels[$global['sort']] ?? $key_admin['not_set']) . ')';
+    $content = ($type == 'sub') ? $key_admin['display_settings']['sub_category'] : $key_admin['display_settings']['product'];
+
+    $rows = category_rows($category_id);
+    $row_text = $rows
+        ? implode('-', $rows)
+        : $key_admin['custom_sort_default'] . ' (' . implode('-', $global['row'] ?? []) . ')';
+
+    return [
+        'text' => ['custom_sort_show', json_decode($category['name']), $content, $by_text, $order_text, $row_text],
+        'keyboard' => ['custom_sort_show', $category_id, $type, $item, $row_text, (bool) $rows],
+    ];
+}
+
 function get_category($data = null, $level = null)
 {
     global $db, $settings;
@@ -915,6 +1193,7 @@ function get_category($data = null, $level = null)
     $status = (!isset($data['status'])) ? 1 : [0, 1];
 
     $displaySettings = ($level == null) ? json_decode($settings['display_category'], true) : json_decode($settings['display_sub_category'], true);
+    $displaySettings = apply_custom_sort($displaySettings, $level, 'sub');
 
     $page = $displaySettings['page'];
     $order = $displaySettings['sort_by'];
@@ -922,7 +1201,7 @@ function get_category($data = null, $level = null)
 
     $result = $db->select(
         'categories',
-        ['name', 'id', 'status'],
+        ['name', 'id', 'status', 'category_id'],
         [
             'status' => $status,
             'LIMIT' => [$data['offset'], $page],
@@ -939,6 +1218,7 @@ function get_products($data = null, $level = null)
     global $db, $settings;
 
     $displaySettings = json_decode($settings['display_products'], true);
+    $displaySettings = apply_custom_sort($displaySettings, $level, 'product');
 
     $status = (!isset($data['status'])) ? 1 : [0, 1];
     $page = $displaySettings['page'];

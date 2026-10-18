@@ -85,6 +85,54 @@ function table($db)
     ], [
         'CHARSET' => 'utf8mb4'
     ]);
+    // per-category settings (key/value)
+    $db->create('category_settings', [
+        'id' => [
+            'BIGINT',
+            'NOT NULL',
+            'PRIMARY KEY',
+            'AUTO_INCREMENT',
+        ],
+        'category_id' => [
+            'BIGINT',
+            'NOT NULL',
+        ],
+        'setting_key' => [
+            'VARCHAR(64)',
+            'NOT NULL',
+        ],
+        'setting_value' => [
+            'TEXT',
+            'NULL',
+        ],
+        'UNIQUE KEY category_setting (category_id, setting_key)',
+    ], [
+        'CHARSET' => 'utf8mb4'
+    ]);
+    // per-product settings (key/value)
+    $db->create('product_settings', [
+        'id' => [
+            'BIGINT',
+            'NOT NULL',
+            'PRIMARY KEY',
+            'AUTO_INCREMENT',
+        ],
+        'product_id' => [
+            'BIGINT',
+            'NOT NULL',
+        ],
+        'setting_key' => [
+            'VARCHAR(64)',
+            'NOT NULL',
+        ],
+        'setting_value' => [
+            'TEXT',
+            'NULL',
+        ],
+        'UNIQUE KEY product_setting (product_id, setting_key)',
+    ], [
+        'CHARSET' => 'utf8mb4'
+    ]);
     // chaneels
     $db->create('gift_code', [
         'id' => [
@@ -120,10 +168,10 @@ function table($db)
             'NOT NULL',
             'DEFAULT 0',
         ],
+        // JSON list of user ids; TEXT can't have DEFAULT on older MySQL, so NULL is allowed and read as []
         'ids' => [
-            'VARCHAR(8192)',
-            'NOT NULL',
-            "DEFAULT '[]'",
+            'TEXT',
+            'NULL',
         ],
     ], [
         'CHARSET' => 'utf8mb4'

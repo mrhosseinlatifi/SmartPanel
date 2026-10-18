@@ -1607,6 +1607,90 @@ function admin_data_step()
                 }
             }
             break;
+        case text_starts_with($data, 'admincsort_'):
+            $ex = explode('_', str_replace('admincsort_', '', $data));
+            $action = $ex[0];
+            $id = (int) ($ex[1] ?? 0);
+            $value = $ex[2] ?? null;
+
+            if (!$db->has('categories', ['id' => $id])) {
+                alert_admin(['category_add_error_2']);
+                break;
+            }
+            $type = custom_sort_type($id);
+
+            if (!meta_settings_ready('category')) {
+                alert_admin(['custom_sort_no_table'], true);
+                break;
+            }
+
+            if ($action == 'row') {
+                # wait for text input, remember where admin was to go back after it
+                $admin_data = json_decode($admin['data'], true) ?: [];
+                $prompt = sm_admin(['custom_sort_row', $key_admin['back_admin_before']]);
+                $admin_data['csort'] = [
+                    'id' => $id,
+                    'msgid' => $message_id,
+                    'prompt' => $prompt['result']['message_id'] ?? null,
+                    'step' => $admin['step'],
+                ];
+                admin_data(['step' => 'custom_sort_row', 'data[JSON]' => $admin_data]);
+                alert_admin(['none']);
+                break;
+            }
+
+            if ($action == 'reset') {
+                $display_keys = ['sort_by' => 1, 'sort' => 1, 'row' => 1];
+                if (!array_intersect_key(get_category_settings($id), $display_keys)) {
+                    alert_admin(['none']);
+                    break;
+                }
+                foreach (array_keys($display_keys) as $setting_key) {
+                    set_category_setting($id, $setting_key, null);
+                }
+                $panel = custom_sort_panel($id);
+                edt_admin($panel['text'], $panel['keyboard']);
+                alert_admin(['none']);
+                break;
+            }
+
+            $item = array_intersect_key(get_category_settings($id), ['sort_by' => 1, 'sort' => 1]);
+            $before = $item;
+
+            switch ($action) {
+                case 'by':
+                    if (in_array($value, custom_sort_options($type), true)) {
+                        # tapping the selected option again returns it to default
+                        if (($item['sort_by'] ?? null) === $value) {
+                            unset($item['sort_by']);
+                        } else {
+                            $item['sort_by'] = $value;
+                        }
+                    }
+                    break;
+                case 'ord':
+                    if (in_array($value, ['ASC', 'DESC'], true)) {
+                        if (($item['sort'] ?? null) === $value) {
+                            unset($item['sort']);
+                        } else {
+                            $item['sort'] = $value;
+                        }
+                    }
+                    break;
+            }
+
+            if ($item === $before) {
+                alert_admin(['none']);
+                break;
+            }
+            # only sort keys are touched, other category settings stay as they are
+            set_category_setting($id, 'sort_by', $item['sort_by'] ?? null);
+            set_category_setting($id, 'sort', $item['sort'] ?? null);
+
+            $panel = custom_sort_panel($id);
+            edt_admin($panel['text'], $panel['keyboard']);
+            alert_admin(['none']);
+            break;
         case text_starts_with($data, 'adminoffpanel_'):
             $str = str_replace('adminoffpanel_', '', $data);
             $ex = explode('_', $str);

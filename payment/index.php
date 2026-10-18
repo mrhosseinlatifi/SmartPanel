@@ -328,7 +328,7 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
                           $getDiscount = $db->get('gift_code', '*', ['status' => 1, 'code' => $decode_data['discount']]);
 
                           if ($getDiscount) {
-                            $ids = json_decode($getDiscount['ids'], true) ?: [];
+                            $ids = json_decode($getDiscount['ids'] ?? '', true) ?: [];
 
                             if (!in_array($fid, $ids)) {
                               $claim = $db->update('gift_code', ['count[-]' => 1], [
@@ -339,7 +339,7 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
 
                               if ($claim && $claim->rowCount() > 0) {
                                 $fresh = $db->get('gift_code', '*', ['id' => $getDiscount['id']]);
-                                $freshIds = json_decode($fresh['ids'], true) ?: [];
+                                $freshIds = json_decode($fresh['ids'] ?? '', true) ?: [];
 
                                 if (in_array($fid, $freshIds)) {
                                   $db->update('gift_code', ['count[+]' => 1], ['id' => $getDiscount['id']]);

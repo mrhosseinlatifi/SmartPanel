@@ -161,7 +161,7 @@ trait user_keyboard
                     $t[] = [['text' => $button['name']]];
                 }
 
-                $t = row_chunk($t, $displaySettings['row']);
+                $t = row_chunk($t, display_rows($displaySettings, $result));
 
                 if ($c > $displaySettings['page']) {
                     if ($previousIndex < 0) {
@@ -198,7 +198,7 @@ trait user_keyboard
                     $t[] = [['text' => $button['name'], 'callback_data' => 'price_info_category_show_' . $button['id']]];
                 }
 
-                $t = row_chunk($t, $displaySettings['row']);
+                $t = row_chunk($t, display_rows($displaySettings, $result));
 
                 if ($c > $displaySettings['page']) {
 
@@ -240,7 +240,7 @@ trait user_keyboard
                     $button['name'] = json_decode($button['name']);
                     $t[] = [['text' => $button['name'], 'callback_data' => 'price_info_product_show_' . $button['id']]];
                 }
-                $t = row_chunk($t, $displaySettings['row']);
+                $t = row_chunk($t, display_rows($displaySettings, $result));
 
                 if ($c > $displaySettings['page']) {
 
