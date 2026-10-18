@@ -13,6 +13,5 @@ $db = new Medoo([
 	'prefix' => prefix,
 	'option' => [
 		PDO::ATTR_CASE => PDO::CASE_NATURAL,
-		PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false
 	]
 ]);

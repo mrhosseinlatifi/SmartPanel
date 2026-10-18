@@ -47,9 +47,16 @@ if (!get_option('cron_order_lock', 1)) {
 	$media = new media;
 	$bot   = new hkbot(Token);
 
+	// getMe can fail (timeout / Telegram error): retry once, then fall back to the last known username
 	$getBotInfo = $bot->bot('getMe');
-	$numberId   = $getBotInfo['result']['id'];
-	$idbot      = $getBotInfo['result']['username'];
+	if (empty($getBotInfo['result'])) {
+		$getBotInfo = $bot->bot('getMe');
+	}
+	$numberId = $getBotInfo['result']['id'] ?? null;
+	$idbot    = $getBotInfo['result']['username'] ?? get_option('bot_username', '');
+	if (!empty($getBotInfo['result']['username']) && get_option('bot_username', '') !== $idbot) {
+		update_option('bot_username', $idbot);
+	}
 
 	define('DIFF_TIME', get_diff_time());
 
