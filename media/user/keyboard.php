@@ -156,9 +156,10 @@ trait user_keyboard
                 $previousIndex = $currentIndex - $displaySettings['page'];
                 $nextIndex = $currentIndex + $displaySettings['page'];
 
+                $entity = ($depth == 'product') ? 'product' : 'category';
+                preload_meta_settings($entity, array_column($result ?: [], 'id'));
                 foreach ($result as $button) {
-                    $button['name'] = json_decode($button['name']);
-                    $t[] = [['text' => $button['name']]];
+                    $t[] = [item_button($entity, $button)];
                 }
 
                 $t = row_chunk($t, display_rows($displaySettings, $result));
@@ -193,9 +194,9 @@ trait user_keyboard
                 $previousIndex = $currentIndex - $displaySettings['page'];
                 $nextIndex = $currentIndex + $displaySettings['page'];
 
+                preload_meta_settings('category', array_column($result ?: [], 'id'));
                 foreach ($result as $button) {
-                    $button['name'] = json_decode($button['name']);
-                    $t[] = [['text' => $button['name'], 'callback_data' => 'price_info_category_show_' . $button['id']]];
+                    $t[] = [item_button('category', $button, ['callback_data' => 'price_info_category_show_' . $button['id']])];
                 }
 
                 $t = row_chunk($t, display_rows($displaySettings, $result));
@@ -236,9 +237,9 @@ trait user_keyboard
                 $previousIndex = $currentIndex - $displaySettings['page'];
                 $nextIndex = $currentIndex + $displaySettings['page'];
 
+                preload_meta_settings('product', array_column($result ?: [], 'id'));
                 foreach ($result as $button) {
-                    $button['name'] = json_decode($button['name']);
-                    $t[] = [['text' => $button['name'], 'callback_data' => 'price_info_product_show_' . $button['id']]];
+                    $t[] = [item_button('product', $button, ['callback_data' => 'price_info_product_show_' . $button['id']])];
                 }
                 $t = row_chunk($t, display_rows($displaySettings, $result));
 

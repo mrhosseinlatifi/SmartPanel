@@ -1065,6 +1065,68 @@ function cleanup_product_settings(): void
     cleanup_meta_settings('product');
 }
 
+# load settings of many items with one query (fills the cache used by get_meta_settings)
+function preload_meta_settings(string $entity, array $ids): void
+{
+    global $db, $meta_settings_cache;
+    $c = meta_settings_config($entity);
+
+    $ids = array_values(array_filter(array_unique(array_map('intval', $ids)), function ($id) use ($entity, $meta_settings_cache) {
+        return $id > 0 && !isset($meta_settings_cache[$entity][$id]);
+    }));
+    if (!$ids) {
+        return;
+    }
+
+    foreach ($ids as $id) {
+        $meta_settings_cache[$entity][$id] = [];
+    }
+    if (!meta_settings_ready($entity)) {
+        return;
+    }
+
+    $rows = $db->select($c['table'], [$c['column'], 'setting_key', 'setting_value'], [$c['column'] => $ids]);
+    foreach ($rows ?: [] as $row) {
+        $meta_settings_cache[$entity][(int) $row[$c['column']]][$row['setting_key']] = $row['setting_value'];
+    }
+}
+
+/*
+ * Button look of categories/products, from their settings:
+ *   emoji_id  => icon_custom_emoji_id (premium/custom emoji id, digits only)
+ *   btn_style => style (primary | success | danger)
+ * Invalid values are ignored, so a wrong value never reaches Telegram.
+ */
+function button_styles(): array
+{
+    return ['primary', 'success', 'danger'];
+}
+
+function button_extras(string $entity, int $id): array
+{
+    $settings_item = get_meta_settings($entity, $id);
+    $extra = [];
+
+    $emoji_id = trim((string) ($settings_item['emoji_id'] ?? ''));
+    if ($emoji_id !== '' && ctype_digit($emoji_id) && strlen($emoji_id) <= 32) {
+        $extra['icon_custom_emoji_id'] = $emoji_id;
+    }
+
+    $style = trim((string) ($settings_item['btn_style'] ?? ''));
+    if (in_array($style, button_styles(), true)) {
+        $extra['style'] = $style;
+    }
+
+    return $extra;
+}
+
+# keyboard button of a category/product row: text = name, + $fields (callback_data, ...) + emoji/style
+# call preload_meta_settings() for the whole list first to avoid one query per button
+function item_button(string $entity, array $row, array $fields = []): array
+{
+    return array_merge(['text' => json_decode($row['name'])], $fields, button_extras($entity, (int) $row['id']));
+}
+
 function custom_sort_options(string $type)
 {
     return ($type == 'product') ? ['price', 'id', 'name', 'ordering'] : ['id', 'name', 'ordering'];
