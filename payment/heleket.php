@@ -1,7 +1,7 @@
 <?php
-define('HELEKET_CREATE_URL', 'https://api.heleket.com/v1/payment');
-define('HELEKET_INFO_URL', 'https://api.heleket.com/v1/payment/info');
-define('HELEKET_PAYMENT_URL', 'https://pay.heleket.com/pay/');
+define('HELEKET_CREATE_URL', 'https://api.heleket.hk/v1/payment');
+define('HELEKET_INFO_URL', 'https://api.heleket.hk/v1/payment/info');
+define('HELEKET_PAYMENT_URL', 'https://pay.heleket.hk/pay/');
 
 
 $paymentEn = 'heleket';
