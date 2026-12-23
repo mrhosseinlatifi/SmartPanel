@@ -1,7 +1,7 @@
-<?php /* In the name of Allah = بسم اللّه الرّحمن الرّحیم */
+<?php
 
 /**
- * @فارسی : توابع زمان و تاریخ هجری شمسی (جلالی) در پی اچ پی
+ * @description: Hijri Shamsi (Jalali) date and time functions for PHP
  * @name: Hijri_Shamsi,Solar(Jalali) Date and Time Functions
  * @Author : Reza Gholampanahi & WebSite : http://jdf.scr.ir
  * @License: GNU/LGPL _ Open Source & Free : [all functions]
@@ -9,9 +9,9 @@
  */
 
 /*	F	*/
-function jdate($format, $timestamp = '', $none = '', $time_zone = 'Asia/Tehran', $tr_num = 'fa') {
+function jdate($format, $timestamp = '', $none = '', $time_zone = 'Asia/Tehran', $tr_num = 'en') {
 
-  $T_sec = DIFF_TIME;/* <= رفع خطاي زمان سرور ، با اعداد '+' و '-' بر حسب ثانيه */
+  $T_sec = DIFF_TIME;/* server time offset in seconds */
 
   if ($time_zone != 'local') date_default_timezone_set(($time_zone === '') ? 'Asia/Tehran' : $time_zone);
   $ts = $T_sec + (($timestamp === '') ? time() : tr_num($timestamp));
@@ -225,9 +225,9 @@ function jdate($format, $timestamp = '', $none = '', $time_zone = 'Asia/Tehran',
 }
 
 /*	F	*/
-function jstrftime($format, $timestamp = '', $none = '', $time_zone = 'Asia/Tehran', $tr_num = 'fa') {
+function jstrftime($format, $timestamp = '', $none = '', $time_zone = 'Asia/Tehran', $tr_num = 'en') {
 
-  $T_sec = DIFF_TIME;/* <= رفع خطاي زمان سرور ، با اعداد '+' و '-' بر حسب ثانيه */
+  $T_sec = DIFF_TIME;/* server time offset in seconds */
 
   if ($time_zone != 'local') date_default_timezone_set(($time_zone === '') ? 'Asia/Tehran' : $time_zone);
   $ts = $T_sec + (($timestamp === '') ? time() : tr_num($timestamp));
@@ -600,7 +600,7 @@ License: GNU/LGPL _ Open Source & Free :: Version: 2.80 : [2020=1399]
 
 /*	F	*/
 function gregorian_to_jalali($gy, $gm, $gd, $mod = '') {
-   list($gy, $gm, $gd) = explode('_', tr_num($gy . '_' . $gm . '_' . $gd));/* <= Extra :اين سطر ، جزء تابع اصلي نيست */
+   list($gy, $gm, $gd) = explode('_', tr_num($gy . '_' . $gm . '_' . $gd));/* extra line, not part of the original function */
   $g_d_m = array(0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334);
   $gy2 = ($gm > 2) ? ($gy + 1) : $gy;
   $days = 355666 + (365 * $gy) + ((int) (($gy2 + 3) / 4)) - ((int) (($gy2 + 99) / 100)) + ((int) (($gy2 + 399) / 400)) + $gd + $g_d_m[$gm - 1];
@@ -624,7 +624,7 @@ function gregorian_to_jalali($gy, $gm, $gd, $mod = '') {
 
 /*	F	*/
 function jalali_to_gregorian($jy, $jm, $jd, $mod = '') {
-   list($jy, $jm, $jd) = explode('_', tr_num($jy . '_' . $jm . '_' . $jd));/* <= Extra :اين سطر ، جزء تابع اصلي نيست */
+   list($jy, $jm, $jd) = explode('_', tr_num($jy . '_' . $jm . '_' . $jd));/* extra line, not part of the original function */
   $jy += 1595;
   $days = -355668 + (365 * $jy) + (((int) ($jy / 33)) * 8) + ((int) ((($jy % 33) + 3) / 4)) + $jd + (($jm < 7) ? ($jm - 1) * 31 : (($jm - 7) * 30) + 186);
   $gy = 400 * ((int) ($days / 146097));

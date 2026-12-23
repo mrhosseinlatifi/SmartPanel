@@ -1,27 +1,27 @@
 <?php
 define('maindir', __DIR__);
-require maindir . "/config.php";
+require_once maindir . "/config.php";
 
-//-----------------------------------//
-require ROOTPATH . "/bot_file/function/function_tel.php";
-require ROOTPATH . "/include/db.php";
-require ROOTPATH . "/include/hkbot.php";
-require ROOTPATH . "/include/jdf.php";
-require ROOTPATH . "/include/usd_rate.php";
-require ROOTPATH . "/media/index.php";
-require ROOTPATH . "/media/admin.php";
+require_once ROOTPATH . "/bot_file/function/function_tel.php";
+require_once ROOTPATH . "/include/db.php";
+require_once ROOTPATH . "/include/hkbot.php";
+require_once ROOTPATH . "/include/jdf.php";
+require_once ROOTPATH . "/api/api.php";
+require_once ROOTPATH . "/include/domin.php";
+require_once ROOTPATH . '/media/index.php';
 
 check_cron_token();
 
 $bot = new hkbot(Token);
-$media_admin = new media_admin;
+media_admin_instance();
+$api = new api;
 
-define('DIFF_TIME', get_option('DIFF_TIME', 0));
+define('DIFF_TIME', get_DIFF_TIME());
 
 if (get_option('cron_auto_lock', 0)) {
     $last = (int) get_option('cron_auto_last', 0);
     if (time() - $last < 120) {
-        exit('Lock');
+        exit(media_text('jobs.locked'));
     }
     update_option('cron_auto_lock', 0);
 }
@@ -29,44 +29,54 @@ if (get_option('cron_auto_lock', 0)) {
 update_option('cron_auto_lock', 1);
 update_option('cron_auto_last', time());
 
-$usd_mode = get_option('usd_rate_mode', 'manual');
-
-if ($usd_mode === 'auto') {
-    $usd_interval = (int) get_option('usd_rate_interval', 60);
-    $usd_last     = (int) get_option('usd_rate_last_update', 0);
-
-    if (time() - $usd_last >= $usd_interval * 60) {
-        $old_rate = (int) get_option('usd_rate', 0);
-        $new_rate = fetch_usd_rate();
-        if ($new_rate > 0) {
-            apply_usd_rate_update($new_rate);
-            notify_admins_usd_rate($bot, $db, $old_rate, $new_rate);
-        } else {
-            error_log('cron.php: usd_rate fetch failed');
-        }
-    }
-}
-
-function notify_admins_usd_rate($bot, $db, $old_rate, $new_rate)
-{
-    global $media_admin;
-
-    $admins = $db->select('admins', ['user_id', 'access']);
-    if (!$admins) {
-        return;
-    }
-
-    $auto_starz = (int) get_option('auto_starz_rate', 0);
-    $starz_rate = (float) get_option('starz_rate', 0);
-    $msg = $media_admin->atext('usd_rate_auto_notify', [$new_rate, $old_rate, $auto_starz, $starz_rate]);
-
-    foreach ($admins as $admin) {
-        $access = json_decode($admin['access'], 1);
-        if (!($access['sub']['notification_price'] ?? 1)) {
-            continue;
-        }
-        $bot->sm($admin['user_id'], $msg);
-    }
-}
+run_auto_usd_rate_update($bot, $db);
 
 update_option('cron_auto_lock', 0);
+
+ignore_user_abort(true);
+@set_time_limit(300);
+
+if (time() - (int) get_option('auto_update_lock', 0) >= 600) {
+    update_option('auto_update_lock', (string) time());
+
+    $due_api = null;
+    $due_since = PHP_INT_MAX;
+    foreach ($db->select('auto_updates', ['api_id', 'interval_min', 'last_run'], ['status' => 1]) ?: [] as $row) {
+        $next = (int) $row['last_run'] + max(60, (int) $row['interval_min']) * 60;
+        if ($next <= time() && $next < $due_since) {
+            $due_api = (int) $row['api_id'];
+            $due_since = $next;
+        }
+    }
+
+    if ($due_api && ($rule = auto_update_get($due_api))) {
+        try {
+            run_auto_update($rule);
+        } catch (\Throwable $e) {
+            error_log(media_text('diagnostics.cron_auto_update_failed', ['error' => $e->getMessage()]));
+        }
+    }
+
+    update_option('auto_update_lock', '0');
+}
+
+if (day_index() !== (int) get_option('daily_job_day', 0) && (time() + 12600) % 86400 >= 600) {
+    update_option('daily_job_day', (string) day_index());
+    try {
+        housekeeping_daily();
+        $report_bounds = report_bounds('yesterday');
+        $report = report_data($report_bounds);
+        foreach ($db->select('admins', ['user_id', 'access']) ?: [] as $row) {
+            $access = json_decode((string) $row['access'], true) ?: [];
+            if (!empty(admin_allowed_notifications($access, $row['user_id'])['notification_report'])) {
+                sm_rich_admin(['report', $report, $report_bounds], null, (string) $row['user_id']);
+            }
+        }
+    } catch (\Throwable $e) {
+        error_log(media_text('diagnostics.cron_daily_job_failed', ['error' => $e->getMessage()]));
+    }
+}
+
+activity_snapshot();
+
+cron_health_check();

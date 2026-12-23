@@ -16,6 +16,9 @@ function user_text()
                                 sm_user(['off_product'], ['home']);
                                 return;
                             }
+                            if (rules_gate()) {
+                                return;
+                            }
 
                             $userdata = [];
                             $userdata['now'] = 0;
@@ -41,35 +44,24 @@ function user_text()
                             
                             $userdata['category'] = $category_path;
                             
-                            $price = product_base_price($result_product);
-
-                            if ($result_product['discount']) {
-                                $price = $price + (($price / 100) * $result_product['discount']);
+                            $quote = order_price_quote($result_product, $user);
+                            if ($quote === null) {
+                                user_set_step();
+                                sm_user(['off_product'], ['home']);
+                                return;
                             }
-                            
-                            if ($user['discount']) {
-                                $price = $price - (($price / 100) * $user['discount']);
-                            }
-                            if ($price <= 0) {
-                                $price = 0;
-                                $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                                $how_much = $result_product['max'];
-                            } else {
-                                $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                                $how_much = $user['balance'] / $price_once;
-                                if ($how_much >= $result_product['max']) {
-                                    $how_much = $result_product['max'];
-                                }
-                            }
-                            $userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once, 'pattern' => $result_product['pattern']];
+                            ['price' => $price, 'price_once' => $price_once, 'affordable' => $how_much, 'pricing' => $userdata['pricing']] = $quote;
+                            $userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once];
                             
                             if ($result_product['type'] == 'custom_comments') {
                                 user_set_data(['step' => 'buy3', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
                                 sm_user(['shop4_comments', $result_product, $price, $price_once, $result_product['min'], $result_product['max']], ['back_to_before']);
                             } elseif ($result_product['min'] == 1 && $result_product['max'] == 1) {
+                                $price_once = order_total(1, $price_once);
+                                $userdata['product']['price_once'] = $price_once;
                                 $userdata['price'] = $price_once;
                                 $userdata['count'] = 1;
-                                $link_text = $db->get('pattern', 'text', ['type' => $result_product['pattern']]);
+                                $link_text = product_link_pattern($result_product)['text'];
                                 user_set_data(['step' => 'buy5', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
                                 sm_user(['shop4_direct_link', $result_product, $price, $price_once, $link_text], ['back_to_before']);
                             } else {
@@ -137,6 +129,9 @@ function user_text()
                 break;
             case in_array($text, $key['order']):
                 if ($section_status['main']['buy']) {
+                    if (rules_gate()) {
+                        break;
+                    }
                     $result = get_category(['offset' => 0], null);
                     if ($result) {
                         $c = $db->count('categories', ['status' => 1, 'category_id' => null]);
@@ -155,10 +150,11 @@ function user_text()
                 break;
             case in_array($text, $key['info']):
                 if ($section_status['main']['free']) {
-                    if ($section_status['free']['gift_referral']  and $section_status['free']['gift_payment']) {
+                    $commission_enabled = (bool) referral_commission_sources($section_status);
+                    if ($section_status['free']['gift_referral'] && $commission_enabled) {
 
                         $tx = ['info', 2, $first_name, $last_name, $user_name, $user];
-                    } elseif ($section_status['free']['gift_payment']) {
+                    } elseif ($commission_enabled) {
 
                         $tx = ['info', 3, $first_name, $last_name, $user_name, $user];
                     } elseif ($section_status['free']['gift_referral']) {
@@ -185,9 +181,12 @@ function user_text()
                 break;
             case in_array($text, $key['support']):
                 if ($section_status['main']['support']) {
-                    if ($user['ticket'] < $settings['ticket']) {
+                    if (max(0, (int) $user['ticket']) < $settings['ticket']) {
                         user_set_step('poshtibani1');
                         sm_user(['reason_support'], ['support_panel']);
+                    } elseif (info_text('faq_text') !== '') {
+                        user_set_step('support_limit');
+                        sm_user(['pending_support', true], ['support_limit']);
                     } else {
                         sm_user(['pending_support'], ['home']);
                     }
@@ -200,14 +199,15 @@ function user_text()
                 sm_user(['status'], ['status']);
                 break;
             case in_array($text, $key['free']):
-                if ($section_status['main']['free'] && ($section_status['free']['gift_referral']  or $section_status['free']['gift_payment'])) {
+                $commission_enabled = (bool) referral_commission_sources($section_status);
+                if ($section_status['main']['free'] && ($section_status['free']['gift_referral'] || $commission_enabled)) {
                     $bot->sp($fid, new CURLFile(ROOTPATH . "/baner.jpg"), $media->text('baner_tx', [$settings['baner_tx'], $fid]));
-                    if ($section_status['free']['gift_referral']  and $section_status['free']['gift_payment']) {
-                        $tx = ['referral_text', [1, $settings['gift_referral'], $settings['gift_payment']]];
-                    } elseif ($section_status['free']['gift_referral']  and !$section_status['free']['gift_payment']) {
+                    if ($section_status['free']['gift_referral'] && $commission_enabled) {
+                        $tx = ['referral_text', [1, $settings['gift_referral']]];
+                    } elseif ($section_status['free']['gift_referral']) {
                         $tx = ['referral_text', [2, $settings['gift_referral']]];
-                    } elseif (!$section_status['free']['gift_referral']  and $section_status['free']['gift_payment']) {
-                        $tx = ['referral_text', [3, $settings['gift_payment']]];
+                    } else {
+                        $tx = ['referral_text', [3]];
                     }
 
                     user_set_step('free_menu');
@@ -215,6 +215,12 @@ function user_text()
                 } else {
                     sm_user(['off_referral'], ['home']);
                 }
+                break;
+            case in_array($text, $key['faq']):
+                faq_show();
+                break;
+            case in_array($text, $key['rules']):
+                rules_show();
                 break;
             case $key['panel_admin']:
                 if ($admin) {

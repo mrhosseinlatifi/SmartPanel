@@ -1,21 +1,18 @@
 <?php
-// ---------- تنظیمات متغیرها ---------- //
 if (file_exists('config.php')) {
     require_once 'config.php';
     require_once ROOTPATH . "/include/hkbot.php";
     $bot = new hkbot(Token);
-    $getBotInfo = $bot->bot('getMe');
+    $getBotInfo = $bot->me();
     $idbot = $getBotInfo['result']['username'];
 
     $site_name     = $getBotInfo['result']['first_name'];
     $bot_link      = "https://t.me/" . $idbot;
     $support_link  = "https://t.me/" . $idbot;
-    $channel_link  = "https://t.me/" . $idbot;
 } else {
     $site_name     = "";
     $bot_link      = "";
     $support_link  = "";
-    $channel_link  = "";
 }
 $enamad_code   = '';
 
@@ -365,7 +362,6 @@ $year          = date("Y");
 </head>
 
 <body>
-    <!-- ناوبری -->
     <header>
         <div class="container nav">
             <div class="brand">
@@ -381,7 +377,6 @@ $year          = date("Y");
         </div>
     </header>
 
-    <!-- هرو -->
     <section class="hero">
         <div class="container hero-grid">
             <div>
@@ -420,7 +415,6 @@ $year          = date("Y");
         </div>
     </section>
 
-    <!-- خدمات -->
     <section id="services" class="section">
         <div class="container">
             <h2>خدمات ما</h2>
@@ -445,15 +439,10 @@ $year          = date("Y");
                     <h3>مدیریت کمپین</h3>
                     <p>طراحی پلن رشد، آنالیز نتایج و بهینه‌سازی کمپین‌ها.</p>
                 </div>
-                <div class="card">
-                    <h3>API همکاری</h3>
-                    <p>امکان اتصال همکاران از طریق API برای ثبت خودکار سفارش‌ها.</p>
-                </div>
             </div>
         </div>
     </section>
 
-    <!-- مراحل کار -->
     <section id="how" class="section">
         <div class="container">
             <h2>نحوه سفارش</h2>
@@ -479,7 +468,6 @@ $year          = date("Y");
     </section>
 
 
-    <!-- نماد اعتماد -->
     <section id="trust" class="section">
         <div class="container">
             <h2>نماد اعتماد</h2>

@@ -1,9 +1,10 @@
-﻿<?php
+<?php
 trait user_text
 {
     public function text($tx, $data = null)
     {
         global $idbot;
+        $t = '👈 لطفا انتخاب کنید :';
         switch ($tx) {
             case 'start':
                 $start_text = $data;
@@ -25,6 +26,30 @@ trait user_text
                 $t = "🚫 به دلیل اسپم به مدت $time_block_spam ثانیه از ربات مسدود شدید.
 📛 لطفاً از تکرار این رفتار خودداری کنید.";
                 break;
+            case 'wallet_top_up':
+                $t = 'برای ثبت سفارش، از بخش «شارژ حساب» در منوی اصلی کیف پولت را شارژ کن.';
+                break;
+            case 'faq':
+                $t = $data;
+                break;
+            case 'faq_empty':
+                $t = "سوالات متداولی ثبت نشده است.";
+                break;
+            case 'rules':
+                $t = $data;
+                break;
+            case 'rules_gate':
+                $t = "📜 قوانین\n\n{$data}\n\n⚠️ برای ثبت سفارش، قوانین را بخوانید و با دکمه‌ی زیر تایید کنید.";
+                break;
+            case 'rules_accepted':
+                $t = "✅ قوانین پذیرفته شد.";
+                break;
+            case 'rules_accepted_msg':
+                $t = "✅ قوانین را پذیرفتید. حالا می‌توانید سفارش خود را ثبت کنید.";
+                break;
+            case 'rules_empty':
+                $t = "قوانینی ثبت نشده است.";
+                break;
             case 'off_all':
                 $t = "❌ این بخش تا اطلاع ثانوی غیرفعال میباشد.";
                 break;
@@ -32,12 +57,29 @@ trait user_text
                 $channels = $data;
                 if (is_array($channels)) {
                     $list = '';
+                    $lock_info = lock_info();
+                    $kinds = ['channel' => 0, 'group' => 0];
                     foreach ($channels as $ch) {
                         if ($ch) {
-                            $list .= "\n@{$ch}";
+                            $title = (string) ($lock_info[$ch]['title'] ?? '');
+                            $kind = lock_kind((string) $ch, $lock_info);
+                            $kinds[$kind]++;
+                            $icon = $kind === 'group' ? '👥 گروه' : '📢 کانال';
+                            if (str_starts_with((string) $ch, '-')) {
+                                $list .= "\n{$icon}: " . ($title !== '' ? $title : $ch);
+                            } else {
+                                $list .= "\n{$icon}: @{$ch}" . ($title !== '' ? " ({$title})" : '');
+                            }
                         }
                     }
-                    $t = "👈 برای استفاده از ربات ابتدا باید عضو کانال های اطلاع رسانی ما شوید:" . $list . "\nپس از عضویت روی « ✅ عضو شدم » کلیک کنید.";
+                    if ($kinds['channel'] && $kinds['group']) {
+                        $what = 'کانال‌ها و گروه‌های';
+                    } elseif ($kinds['group']) {
+                        $what = $kinds['group'] > 1 ? 'گروه‌های' : 'گروه';
+                    } else {
+                        $what = $kinds['channel'] > 1 ? 'کانال‌های' : 'کانال';
+                    }
+                    $t = "👈 برای استفاده از ربات ابتدا باید عضو {$what} اطلاع رسانی ما شوید:" . $list . "\nپس از عضویت روی « ✅ عضو شدم » کلیک کنید.";
                 } else {
                     $t = "👈 برای استفاده از ربات ابتدا باید عضو کانال اطلاع رسانی ما شوید، \n@{$channels}\n پس از عضویت در کانال روی دکمه « ✅ عضو شدم » کلیک کنید.";
                 }
@@ -56,9 +98,9 @@ trait user_text
             case 'pending_support':
                 $t = "❌ خطا
 
-👈 شما یک تیکت بدون پاسخ دارید لطفاً تا دریافت پاسخ تیکت قبلی صبور باشید، شما تا قبل پاسخ پیام قبلی خود قادر به ارسال پیام مجدد نیستید.
+👈 به سقف تعداد تیکت‌های بدون پاسخ رسیده‌اید. برای ارسال تیکت جدید، منتظر پاسخ پشتیبانی بمانید.
 
-🌹 با سپاس از صبر و شکیبایی شما";
+🌹 با سپاس از صبر و شکیبایی شما" . ($data ? "\n\n❓ تا آن زمان می‌توانید پاسخ سوال خود را در «سوالات متداول» ببینید." : '');
                 break;
             case 'comment_request':
                 $t = "💬 لطفا کامنت‌های دلخواه خود را وارد کنید:
@@ -97,14 +139,13 @@ trait user_text
             case 'info':
                 $first_name = $data[1];
                 $last_name = $data[2];
-                $user_name = $data[3];
                 $user = $data[4];
                 $fid = $user['user_id'];
-                $balance = nformat((float) $user['balance']);
+                $balance = nformat($user['balance']);
                 $number_order = $user['number_order'];
-                $amount_paid = $user['amount_paid'];
-                $amount_spent = $user['amount_spent'];
-                $discount = $user['discount'];
+                $amount_paid = nformat($user['amount_paid']);
+                $amount_spent = nformat($user['amount_spent']);
+                $discount = nformat($user['discount']);
                 $discount_tx = null;
                 if ($discount != 0) {
                     $discount_tx = "\n🎁 میزان تخفیف برای شما : $discount %\n";
@@ -112,7 +153,6 @@ trait user_text
                 $join_date = jdate('Y/m/d', $user['join_date']);
 
                 if ($data[0] == 1) {
-                    // defult no gift
 
                     $t = "📝 نام اکانت شما : <a href ='tg://user?id={$fid}'>$first_name $last_name</a>
 🔢 آیدی عددی شما : <code>{$fid}</code>
@@ -127,12 +167,11 @@ $discount_tx
 
 🤖 | @{$idbot}";
                 } elseif ($data[0] == 2) {
-                    // comission gift refrral
                     $referral_id = $user['referral_id'];
                     $referral = $user['referral'];
-                    $gift = $user['gift'];
-                    $gift_referral = $user['gift_referral'];
-                    $gift_payment = $user['gift_payment'];
+                    $gift = nformat($user['gift']);
+                    $gift_referral = nformat($user['gift_referral']);
+                    $gift_payment = nformat($user['gift_payment']);
                     $t = "📝 نام اکانت شما : <a href ='tg://user?id={$fid}'>$first_name $last_name</a>
 🔢 آیدی عددی شما : <code>$fid</code>
 
@@ -143,7 +182,7 @@ $discount_tx
 💰 درآمد شما : <code>{$gift}</code>
 🫂 تعداد زیر مجموعه ها :  <code>{$referral}</code>
 🎊 هدیه زیر مجموعه گیری : <code>{$gift_referral}</code>
-🤑 پورسانت خرید زیرمجموعه ها : <code>{$gift_payment}</code>
+🤑 پورسانت زیرمجموعه‌ها : <code>{$gift_payment}</code>
 $discount_tx
 💰 موجودی شما : <code>{$balance}</code> تومان
 
@@ -151,11 +190,10 @@ $discount_tx
 
 🤖 | @{$idbot}";
                 } elseif ($data[0] == 3) {
-                    // comission
                     $referral_id = $user['referral_id'];
                     $referral = $user['referral'];
-                    $gift = $user['gift'];
-                    $gift_payment = $user['gift_payment'];
+                    $gift = nformat($user['gift']);
+                    $gift_payment = nformat($user['gift_payment']);
                     $t = "📝 نام اکانت شما : <a href ='tg://user?id={$fid}'>$first_name $last_name</a>
 🔢 آیدی عددی شما : <code>$fid</code>
 
@@ -165,7 +203,7 @@ $discount_tx
 
 💰 درآمد شما : <code>{$gift}</code>
 🫂 تعداد زیر مجموعه ها :  <code>{$referral}</code>
-🤑 پورسانت خرید زیرمجموعه ها : <code>{$gift_payment}</code>
+🤑 پورسانت زیرمجموعه‌ها : <code>{$gift_payment}</code>
 $discount_tx
 
 💰 موجودی شما : <code>{$balance}</code> تومان
@@ -174,11 +212,10 @@ $discount_tx
 
 🤖 | @{$idbot}";
                 } elseif ($data[0] == 4) {
-                    // gift
                     $referral_id = $user['referral_id'];
                     $referral = $user['referral'];
-                    $gift = $user['gift'];
-                    $gift_referral = $user['gift_referral'];
+                    $gift = nformat($user['gift']);
+                    $gift_referral = nformat($user['gift_referral']);
                     $t = "📝 نام اکانت شما : <a href ='tg://user?id={$fid}'>$first_name $last_name</a>
 🔢 آیدی عددی شما : <code>$fid</code>
 
@@ -202,80 +239,62 @@ $discount_tx
                 $t = "✅ لطفا انتخاب کنید :";
                 break;
             case 'last_order':
-                $t = "🔰 سفارشات شما :\n$data";
+                # rich message (sm_rich_user / edt_rich_user); $data is the <tr> rows of last_order_row
+                $t = "<h3>🔰 سفارشات شما</h3>
+<table bordered striped compact>
+<tr><td align=\"right\"><b>سفارش</b></td><td align=\"right\"><b>وضعیت</b></td><td align=\"right\"><b>تعداد · مبلغ (تومان)</b></td><td align=\"right\"><b>لینک</b></td></tr>
+{$data}</table>";
                 break;
             case 'last_order_row':
-                $en_status = [
-                    'pending',
-                    'processing',
-                    'in progress',
-                    'completed',
-                    'canceled',
-                    'partial',
-                    'confirm',
-                ];
-                $fa_status = [
-                    '〰️ در صف انتظار',
-                    '🔘 درحال پردازش',
-                    '♻️ درحال انجام',
-                    '✅ تکمیل شده',
-                    '❌ لغو شده',
-                    '💢 ناتمام',
-                    '💤 در انتظار تایید'
-                ];
-
                 $order = $data;
-                $status = $order['status'];
-                $status_fa = str_replace($en_status, $fa_status, $status);
+                $status_fa = user_order_status_label($order['status']);
                 $code = $order['id'];
-                $code_api = $order['code_api'];
-                $link = $order['link'];
+                $link = escapeHtml((string) $order['link']);
                 $count = $order['count'];
                 $price = nformat((float) $order['price']);
                 $date = jdate('Y/m/d - H:i', $order['date']);
                 $order_decode = json_decode($order['product'], true);
-                $sefaresh = implode("\n", $order_decode['category']) . "\n" . $order_decode['product'];
+                $category = escapeHtml(implode(' › ', (array) ($order_decode['category'] ?? [])));
+                $product = escapeHtml((string) ($order_decode['product'] ?? ''));
+                $discount = order_discount_details($order);
+                $discount_label = $discount ? '<br/>🎟 ' . nformat($discount['discount']) . ' تومان تخفیف' : '';
 
-                $t = "❔ نوع سفارش : \n{$sefaresh}\n🔰 وضعیت سفارش : {$status_fa} | 🔍 کد پیگیری : {$code}\n📍 اطلاعات سفارش : {$link} | 💠 تعداد : {$count} |💰 هزینه سفارش : $price تومان\n{$date}\n-------\n";
+                $t = "<tr><td align=\"right\"><b>{$product}</b><br/>{$category}<br/>🔍 #{$code} · {$date}</td><td align=\"right\">{$status_fa}</td><td align=\"right\">{$count} · {$price}{$discount_label}</td><td align=\"right\"><code>{$link}</code></td></tr>\n";
 
                 break;
             case 'not_order':
                 $t = "❌ شما هیچ سفارشی ثبت نکرده اید.";
                 break;
             case 'last_payment':
-                $t = "💸 پرداخت های شما :\n$data";
+                # rich message (sm_rich_user / edt_rich_user); $data is the <tr> rows of last_payment_row
+                $t = "<h3>💸 پرداخت‌های شما</h3>
+<table bordered striped compact>
+<tr><td align=\"right\"><b>پیگیری</b></td><td align=\"right\"><b>مبلغ (تومان)</b></td><td align=\"right\"><b>وضعیت</b></td><td align=\"right\"><b>تاریخ</b></td></tr>
+{$data}</table>";
                 break;
             case 'last_payment_row':
                 $payment = $data;
                 $amount = nformat((float) $payment['amount']);
                 $date = jdate('Y/m/d - H:i', $payment['date']);
                 $code = $payment['id'];
+                $track = "🔍 ربات: #{$code}";
                 switch ($payment['status']) {
                     case '1':
-                        // موفق
                         $stp = '✅ موفق';
-                        $tracking_code = $payment['tracking_code'];
-                        $t = "$stp | 💳 مبلغ : {$amount} تومان\nشماره 💎 پیگیری درگاه : {$tracking_code} | ⁉️ شماره 🔍 پیگیری ربات : {$code}\n{$date}\n-------\n";
+                        $track .= '<br/>💎 درگاه: <code>' . escapeHtml((string) $payment['tracking_code']) . '</code>';
                         break;
                     case '2':
-                        // پرداخت نشده است
-                        $stp = '⭕️ فاکتور پرداخت نشده';
-                        $t = "$stp | 💳 مبلغ : {$amount} تومان\n🔍 شماره پیگیری ربات : {$code}\n{$date}\n-------\n";
-                        break;
                     case '3':
-                        // پرداخت نشده است
                         $stp = '⭕️ فاکتور پرداخت نشده';
-                        $t = "$stp | 💳 مبلغ : {$amount} تومان\n🔍 شماره پیگیری ربات : {$code}\n{$date}\n-------\n";
                         break;
                     case '0':
-                        // ناموفق
                         $stp = '❌ ناموفق';
-                        $t = "$stp | 💳 مبلغ : {$amount} تومان\n🔍 شماره پیگیری ربات : {$code}\n{$date}\n-------\n";
                         break;
                     default:
-                        # code...
-                        break;
+                        $t = '';
+                        break 2;
                 }
+                $t = "<tr><td align=\"right\">{$track}</td><td align=\"right\">{$amount}</td><td align=\"right\">{$stp}</td><td align=\"right\">{$date}</td></tr>\n";
                 break;
             case 'not_payment':
                 $t = "❌ شما پرداختی انجام نداده اید.";
@@ -284,38 +303,19 @@ $discount_tx
                 $t = "⁉️🔍 کد پیگیری را ارسال کنید :";
                 break;
             case 'info_order_status':
-                $en_status = [
-                    'pending',
-                    'processing',
-                    'in progress',
-                    'completed',
-                    'canceled',
-                    'partial',
-                    'confirm',
-                ];
-                $fa_status = [
-                    '〰️ در صف انتظار',
-                    '🔘 درحال پردازش',
-                    '♻️ درحال انجام',
-                    '✅ تکمیل شده',
-                    '❌ لغو شده',
-                    '💢 ناتمام',
-                    '💤 در انتظار تایید'
-                ];
-
                 $order = $data;
-                $status = $order['status'];
-                $status_fa = str_replace($en_status, $fa_status, $status);
+                $status_fa = user_order_status_label($order['status']);
                 $code = $order['id'];
-                $code_api = $order['code_api'];
-                $link = $order['link'];
+                $link = escapeHtml((string) $order['link']);
                 $count = $order['count'];
                 $price = nformat((float) $order['price']);
                 $date = jdate('Y/m/d - H:i', $order['date']);
                 $order_decode = json_decode($order['product'], true);
-                $sefaresh = implode("\n", $order_decode['category']) . "\n" . $order_decode['product'];
+                $sefaresh = escapeHtml(implode("\n", (array) ($order_decode['category'] ?? [])) . "\n" . ($order_decode['product'] ?? ''));
+                $discount_text = order_discount_receipt_text(order_discount_details($order), show_paid: false);
+                $discount_text = $discount_text !== '' ? "\n{$discount_text}" : '';
 
-                $t = "❔ نوع سفارش : \n{$sefaresh}\n🔰 وضعیت سفارش : {$status_fa} | 🔍 کد پیگیری : {$code}\n📍 اطلاعات سفارش : {$link} | 💠 تعداد : {$count} |💰 هزینه سفارش : $price تومان\n{$date}\n-------\n";
+                $t = "❔ نوع سفارش : \n{$sefaresh}\n🔰 وضعیت سفارش : {$status_fa} | 🔍 کد پیگیری : {$code}\n📍 اطلاعات سفارش : {$link} | 💠 تعداد : {$count} |💰 هزینه سفارش : $price تومان{$discount_text}\n{$date}\n-------\n";
 
                 break;
             case 'wrong_code':
@@ -366,13 +366,13 @@ $discount_tx
             case 'payment_text':
                 $user = $data[0];
                 $fid = $user['user_id'];
-                $balance = nformat((float) $user['balance']);
+                $balance = nformat($user['balance']);
                 $code = $data[1];
-                $amount = $data[2];
+                $amount = nformat($data[2]);
                 if (isset($data[3])) {
                     $gift_code = $data[3];
-                    $gift_code_amount = $data[4];
-                    $gift_code_max = $data[5];
+                    $gift_code_amount = nformat($data[4]);
+                    $gift_code_max = nformat($data[5]);
                     $t = "🔗 لینک پرداخت شما با موفقیت ایجاد شد !
 
 ♻️ پس از پرداخت وجه، حساب شما خودکار شارژ خواهد شد.
@@ -470,7 +470,6 @@ $discount_tx
 🔴 شماره شما مورد قبول نیست، لطفا فقط با شماره ایرانی(+98) وارد شوید.";
                 break;
             case 'is_number_db':
-                $number = $data;
                 $t = "✔️ با شماره ارسالی شما کاربری از قبل ثبت نام کرده است.";
                 break;
             case 'error':
@@ -502,17 +501,17 @@ $discount_tx
                 }
                 break;
             case 'desc_starz':
-                $amount = $data;
+                $amount = nformat($data);
                 $t = "💠 مقدار شارژ حساب : $amount";
                 break;
 
             case 'ok_payment':
                 $pay = $data[0];
-                $Amount = $data[1];
-                $balanceold = $data[2];
-                $balancenew = $balanceold + $Amount;
+                $Amount = nformat($data[1]);
+                $balanceold = nformat($data[2]);
+                $balancenew = nformat(num_calc($data[2]) + num_calc($data[1]));
                 $payment = $data[3];
-                $channel = $data[4];
+                $channel = channel_tag($data[4]);
                 $t = "✅ پرداخت شما موفقیت آمیز بود !
 
 🔍 شماره پیگیری درگاه : <code>$pay</code>
@@ -520,8 +519,7 @@ $discount_tx
 💰 موجودی قبلی : $balanceold تومان
 💰 موجودی جدید : $balancenew تومان
 
-با تشکر از اعتماد شما 🌹
-📣 | @$channel";
+با تشکر از اعتماد شما 🌹" . ($channel !== '' ? "\n📣 | $channel" : '');
                 break;
             case 'cancel_payment':
                 $t = "❌ تراکنش شما لغو شد !
@@ -549,13 +547,18 @@ $discount_tx
                 $t = $data;
                 break;
             case 'just_card':
-                $card = $data;
-                $t = "🔰 دوست عزیز برای پرداخت حتما از کارت ثبت شده واریز کنید در غیر اینصورت پرداخت شما تکمیل نخواهد شد\n💳 شماره کارت مجاز :$card";
+                $t = "💳 با یکی از کارت‌های تأییدشده پرداخت کنید.\n<code>" . implode("</code>\n<code>", $data) . '</code>';
+                break;
+            case 'card_already_verified':
+                $t = 'حساب شما کارت تأییدشده دارد. برای تغییر یا افزودن کارت با پشتیبانی ربات هماهنگ کنید.';
                 break;
             case 'send_verify_ok':
                 $t = '✅ درخواست شما ارسال شد.
 
 👈 نتیجه درخواست شما به زودی اعلام میشود.';
+                break;
+            case 'verify_send_failed':
+                $t = 'ارسال درخواست احراز کارت انجام نشد. مدرک را دوباره بفرستید.';
                 break;
             case 'vetify_just_photo':
                 $t = "❌ لطفاً فقط عکس ارسال کنید.";
@@ -568,7 +571,7 @@ $discount_tx
                 break;
             case 'ok_verify':
                 $card = $data;
-                $t = "✅ کارت شما به شماره $card ثبت شد !\n‼️ لطفا فقط از این کارت برای پرداخت استفاده نمایید.";
+                $t = "✅ کارت <code>{$card}</code> تأیید شد. برای پرداخت از کارت‌های تأییدشده استفاده کنید. برای تغییر یا افزودن کارت با پشتیبانی هماهنگ کنید.";
                 break;
             case 'baner_tx':
                 $baner_tx = $data[0];
@@ -577,50 +580,50 @@ $discount_tx
                 break;
             case 'referral_text':
                 if ($data[0] == 1) {
-                    $gift_refrral = $data[1];
-                    $gift_payment = $data[2];
+                    $gift_refrral = nformat($data[1]);
+                    $commission = referral_commission_description();
                     $t = "👆🏻 بنر بالا حاوی لینک دعوت شما به ربات است !
 
-🎁 با دعوت دوستان خود به ربات با لینک اختصاصی خود میتوانید به ازای هر نفر {$gift_refrral} تومان فورا دریافت کنید و {$gift_payment} درصد از مبلغ هر خرید زیرمجموعه خود را به طور دائم داشته باشید.
+🎁 با دعوت دوستان خود می‌توانید به ازای هر نفر {$gift_refrral} تومان هدیه بگیرید. پورسانت شما {$commission} است.
 
 ☑️ پس با زیرمجموعه گیری به راحتی میتوانید موجودی حساب خود را « کامــلا رایگان » افزایش دهید";
                 } elseif ($data[0] == 2) {
 
-                    $gift_refrral = $data[1];
+                    $gift_refrral = nformat($data[1]);
                     $t = "🔺 بنر بالا حاوی لینک دعوت اختصاصی شما برای وروده به ربات است با اشتراک بنر برای گروه ها و دوستانتان موجودی جمع کنید.
 
 ◾️ با زیرمجموعه گیری به ازای هر دوست خود که دعوت میکنید {$gift_refrral} تومان هدیه میگیرد.";
                 } else {
 
-                    $gift_payment = $data[1];
+                    $commission = referral_commission_description();
                     $t = "🔺 بنر بالا حاوی لینک دعوت اختصاصی شما برای وروده به ربات است با اشتراک بنر برای گروه ها و دوستانتان موجودی جمع کنید.
 
-◾️  {$gift_payment} درصد از هر شارژ حساب زیرمجموعه تان به شما تعلق میگیرد.";
+◾️ پورسانت شما {$commission} است.";
                 }
                 break;
 
             case 'gift_start':
-                $gift = $data;
+                $gift = nformat($data);
                 $t = "😍 کاربر عزیز، به عنوان هدیه اولین ورود شما به ربات مبلغ $gift تومان به عنوان هدیه دریافت کردید !";
                 break;
             case 'gift':
                 if ($data[0] == 1) {
-                    $Porsant    = $data[1];
-                    $freebalance = $data[2];
+                    $commission = referral_commission_description();
+                    $freebalance = nformat($data[1]);
                     $t = "🥳 تبریک !
 
-👈 یک کاربر با استفاده از لینک دعوت شما وارد ربات شد و $freebalance تومان به موجودی شما افزوده شد.\n◾️🤑 همچنین $Porsant درصد از هر خرید زیرمجموعه شما به حسابتان تعلق میگیرد.";
+👈 یک کاربر با استفاده از لینک دعوت شما وارد ربات شد و $freebalance تومان به موجودی شما افزوده شد.\n◾️🤑 پورسانت شما {$commission} است.";
                 } elseif ($data[0] == 2) {
-                    $Porsant    = $data[1];
-                    $t = "🌟 تبریک ! یک کاربر با استفاده از لینک دعوت شما وارد ربات شده است.\nبا هر شارژ حساب کاربر برای شما $Porsant درصد از مبلغ شارژ حساب به شما تعلق میگیرد.";
+                    $commission = referral_commission_description();
+                    $t = "🌟 یک کاربر با لینک دعوت شما وارد ربات شد.\nپورسانت شما {$commission} است.";
                 } else {
-                    $freebalance = $data[1];
+                    $freebalance = nformat($data[1]);
                     $t = "🌟 تبریک ! یک کاربر با استفاده از لینک دعوت شما وارد ربات شده و $freebalance تومان به موجودی شما افزوده شد.";
                 }
                 break;
             case 'ok_commission':
-                $gift_payment = $data[0];
-                $t = "🤩 یک کاربر با کد دعوت شما وارد ربات شده است، درصورت تایید شماره به ازای هر مقدار شارژ $gift_payment درصد آن به شما تعق میگیرد.";
+                $commission = referral_commission_description();
+                $t = "🤩 یک کاربر با کد دعوت شما وارد ربات شد. پس از تأیید شماره، {$commission} به شما تعلق می‌گیرد.";
                 break;
             case 'referral_authentication':
                 $t = "🔐 برای افزایش امنیت ربات و جلوگیری از زیرمجموعه گیری فیک فقط شماره های ایرانی قادر به ثبت نام در ربات میباشند.";
@@ -689,14 +692,13 @@ $discount_tx
                 if ($data[0] == 1) {
                     $first_name = $data[1];
                     $last_name = $data[2];
-                    $user_name = $data[3];
                     $user = $data[4];
                     $fid = $user['user_id'];
-                    $gift = $user['gift'];
+                    $gift_spent = nformat(num_calc($user['gift_payment']) + num_calc($user['gift_referral']) - num_calc($user['gift']));
+                    $gift = nformat($user['gift']);
                     $referral = $user['referral'];
-                    $gift_referral = $user['gift_referral'];
-                    $gift_payment = $user['gift_payment'];
-                    $gift_spent = ($user['gift_payment'] + $user['gift_referral']) - $user['gift'];
+                    $gift_referral = nformat($user['gift_referral']);
+                    $gift_payment = nformat($user['gift_payment']);
                     $t = "👤 نام : <a href ='tg://user?id={$fid}'>$first_name $last_name</a>
 👤 شناسه : <code>{$fid}</code>
 
@@ -704,19 +706,18 @@ $discount_tx
 🫂 تعداد زیر مجموعه ها :  <code>{$referral}</code>
 🎊 هدیه زیر مجموعه گیری : <code>{$gift_referral}</code>
 💢 هدیه مصرف شده : <code>$gift_spent</code>
-🤑 پورسانت خرید زیرمجموعه ها : <code>{$gift_payment}</code>
+🤑 پورسانت زیرمجموعه‌ها : <code>{$gift_payment}</code>
 
 🤖 | @{$idbot}";
                 } elseif ($data[0] == 2) {
                     $first_name = $data[1];
                     $last_name = $data[2];
-                    $user_name = $data[3];
                     $user = $data[4];
                     $fid = $user['user_id'];
-                    $gift = $user['gift'];
+                    $gift_spent = nformat(num_calc($user['gift_payment']) + num_calc($user['gift_referral']) - num_calc($user['gift']));
+                    $gift = nformat($user['gift']);
                     $referral = $user['referral'];
-                    $gift_referral = $user['gift_referral'];
-                    $gift_spent = ($user['gift_payment'] + $user['gift_referral']) - $user['gift'];
+                    $gift_referral = nformat($user['gift_referral']);
                     $t = "👤 نام : <a href ='tg://user?id={$fid}'>$first_name $last_name</a>
 👤 شناسه : <code>{$fid}</code>
 
@@ -729,36 +730,35 @@ $discount_tx
                 } else {
                     $first_name = $data[1];
                     $last_name = $data[2];
-                    $user_name = $data[3];
                     $user = $data[4];
                     $fid = $user['user_id'];
-                    $gift = $user['gift'];
+                    $gift_spent = nformat(num_calc($user['gift_payment']) + num_calc($user['gift_referral']) - num_calc($user['gift']));
+                    $gift = nformat($user['gift']);
                     $referral = $user['referral'];
-                    $gift_referral = $user['gift_referral'];
-                    $gift_payment = $user['gift_payment'];
-                    $gift_spent = ($user['gift_payment'] + $user['gift_referral']) - $user['gift'];
+                    $gift_referral = nformat($user['gift_referral']);
+                    $gift_payment = nformat($user['gift_payment']);
                     $t = "👤 نام : <a href ='tg://user?id={$fid}'>$first_name $last_name</a>
 👤 شناسه : <code>{$fid}</code>
 
 💰 درآمد شما : <code>{$gift}</code>
 💰 هدیه مصرف شده : <code>$gift_spent</code>
 💎 تعداد زیر مجموعه :  <code>{$referral}</code>
-🛍 پورسانت خرید زیرمجموعه : <code>{$gift_payment}</code>
+🛍 پورسانت زیرمجموعه‌ها : <code>{$gift_payment}</code>
 
 @$idbot";
                 }
                 break;
             case 'amount_gift_balance':
-                $min = $data[0];
-                $gift_balance = $data[1];
+                $min = nformat($data[0]);
+                $gift_balance = nformat($data[1]);
                 $t = "✅ مبلغ مورد نظر خود را از $min تومان الی {$gift_balance} تومان وارد کنید.";
                 break;
             case 'min_gift_balance':
-                $min = $data;
+                $min = nformat($data);
                 $t = "❌ کمترین حد تبدیل $min تومان است.";
                 break;
             case 'ok_gift_balance':
-                $amount = $data;
+                $amount = nformat($data);
                 $t = "✅ مبلغ {$amount} تومان به کیف پول شما انتقال داده شد.";
                 break;
             case 'amount_gift_balance_wrong':
@@ -797,10 +797,18 @@ $discount_tx
             case 'refral_gift_payment':
                 $fid = $data[0];
                 $name = $data[1];
-                $Amount = $data[2];
-                $gifi = $data[3];
+                $Amount = nformat($data[2]);
+                $gifi = nformat($data[3]);
                 $t = "🥳 تبریک !
 👥 زیر مجموعه شما <a href = 'tg://user?id=$fid'>$name</a> مقدار $Amount تومان حساب خود را شارژ کرد و مقدار $gifi پورسانت برای شما واریز شد";
+                break;
+            case 'refral_gift_order':
+                $fid = $data[0];
+                $name = $data[1];
+                $Amount = nformat($data[2]);
+                $gifi = nformat($data[3]);
+                $t = "🥳 تبریک !
+👥 سفارش زیر مجموعه شما <a href = 'tg://user?id=$fid'>$name</a> به مبلغ $Amount تومان تکمیل شد و مقدار $gifi پورسانت برای شما واریز شد";
                 break;
             case 'price_info':
                 $t = "👈 لطفا دسته بندی خود مورد نظر خود را انتخاب کنید.
@@ -820,12 +828,9 @@ $discount_tx
                 $t = "👈 دسته بندی مورد نظر خود را انتخاب کنید.";
                 break;
             case 'shop2':
-                $category = json_decode($data);
-                $t = "👈 دسته انتخابی : $category\n👈 یک گزینه انتخاب کنید :";;
-                break;
             case 'shop3':
-                $category = json_decode($data);
-                $t = "👈 دسته انتخابی : $category\n👈 یک گزینه انتخاب کنید :";;
+                $category = is_array($data) ? implode(' › ', $data) : json_decode($data);
+                $t = "👈 دسته انتخابی : $category\n👈 یک گزینه انتخاب کنید :";
                 break;
             case 'shop_justkey':
                 $t = "❌ لطفا از دکمه های ربات استفاده کنید.";
@@ -837,7 +842,7 @@ $discount_tx
                 $ca = getCategoryHierarchy($product['category_id']);
                 $price = nformat((float) $data[1]);
                 $price_once = nformat((float) $data[2]);
-                $how_much = number_format($data[3]);
+                $how_much = number_format((float) $data[3]);
                 $min = number_format($product['min']);
                 $max = number_format($product['max']);
                 $info = $product['info'];
@@ -956,8 +961,8 @@ $discount_tx
                 $category_names = getCategoryHierarchy($product['category_id']);
                 $price = nformat((float) $data[1]);
                 $price_once = nformat((float) $data[2]);
-                $how_much = number_format($data[3]);
-                $min = $product['min'];
+                $how_much = number_format((float) $data[3]);
+                $min = number_format($product['min']);
                 $max = number_format($product['max']);
                 $pone = ($product['type'] == 'package') ? '(به ازای 1 عدد)' : '(به ازای 1000 عدد)';
 
@@ -971,11 +976,8 @@ $discount_tx
 
                 break;
             case 'low_balance':
-                $balance_required = $data[0];
-                $balance = nformat((float) $data[1]['balance']);
-                $t = "❌ موجودی حساب شما جهت ثبت سفارش کافی نمیباشد، لطفا ابتدا اقدام به افزایش موجودی کنید
-
-• هزینه لازم برای ثبت این سفارش : $balance_required";
+                $balance_required = nformat($data);
+                $t = "❌ موجودی کیف پولت کافی نیست. " . $this->text('wallet_top_up') . "\n\nمبلغ سفارش: {$balance_required} تومان";
                 break;
             case 'shop_range':
                 $min = $data[0];
@@ -986,10 +988,21 @@ $discount_tx
                 $product = $data[0];
                 $product_name = json_decode($product['name']);
                 $count = $data[1];
-                $link = $data[2];
+                $link = escapeHtml((string) $data[2]);
                 $price = nformat((float) $data[3]);
                 $comments = isset($data[4]) ? $data[4] : null;
-                
+                # purchase code: ['code', 'discount', 'final']
+                $discount = $data[5] ?? null;
+                $price_text = "💸 قیمت فاکتور : {$price} تومان";
+                if ($discount) {
+                    $code = escapeHtml((string) $discount['code']);
+                    $off = nformat($discount['discount']);
+                    $final = nformat($discount['final']);
+                    $price_text = "💸 قیمت فاکتور : <s>{$price}</s> تومان
+🎟 کد تخفیف : <code>{$code}</code> ( {$off} تومان تخفیف )
+✅ مبلغ قابل پرداخت : {$final} تومان";
+                }
+
                 $comments_text = "";
                 if (!empty($comments) && is_array($comments)) {
                     $comments_text = "\n💬 کامنت‌های شما:\n";
@@ -1004,71 +1017,64 @@ $discount_tx
 🔰 نوع سفارش : {$product_name}
 💠 تعداد : {$count}
 🔗 اطلاعات سفارش : {$link}
-💸 قیمت فاکتور : {$price} تومان{$comments_text}
+{$price_text}{$comments_text}
 
 👈 درصورت تایید کردن سفارش امکان لغو سفارش وجود ندارد.";
+                break;
+            case 'order_code_input':
+                $t = "🎟 کد تخفیف خود را ارسال کنید:";
+                break;
+            case 'order_code_disabled':
+                $t = '❌ استفاده از کد تخفیف خرید در حال حاضر غیرفعال است.';
+                break;
+            case 'order_code_wrong':
+                $t = "❌ کد تخفیف ارسالی نامعتبر میباشد.";
+                break;
+            case 'order_code_wrong_scope':
+                $t = '❌ این کد تخفیف برای این محصول معتبر نیست.';
+                break;
+            case 'order_code_not_started':
+                $t = "⏳ زمان استفاده از این کد تخفیف هنوز شروع نشده است.";
+                break;
+            case 'order_code_expired':
+                $t = "⌛️ مهلت استفاده از این کد تخفیف به پایان رسیده است.";
+                break;
+            case 'order_code_finished':
+                $t = "🔚 ظرفیت استفاده از این کد تخفیف تمام شده است.";
+                break;
+            case 'order_code_used':
+                $t = "❌ شما قبلاً از این کد تخفیف استفاده کرده‌اید.";
+                break;
+            case 'order_code_zero':
+                $t = "❌ این کد تخفیف روی این فاکتور تخفیفی ندارد.";
+                break;
+            case 'order_code_failed':
+                $t = "❌ این کد تخفیف دیگر قابل استفاده نیست؛ فاکتور بدون کد تخفیف نمایش داده شد.";
                 break;
             case 'shop_just_en':
                 $t = "❌ لطفاً فقط از زبان انگلیسی استفاده کنید.";
                 break;
-            case 'order_receipt':
-                $category = $data[0]['name'];
-                $under = $data[1]['name'];
-                $product = $data[2];
-                $sefaresh = $category . ' ' . $under . ' ' . $product;
-                $first_name = $data[3];
-                $last_name = $data[4];
-                $user_name = $data[5];
-                $fid = $data[6];
-                $count = $data[7];
-                $link = $data[8];
-                $code = $data[9];
-                $price = nformat((float) $data[10]);
-                $old_balance = $data[11];
-                $new_balance = $data[12];
-                $date = jdate('Y/m/d - H:i:s');
-                if ($data[13] !== 'noapi') {
-                    // متن سفارشات وب سرویس
-                    $code_api = $data[13];
-                    $api = $data[14];
-                    $tt = "\nکد پیگیری وب سرویس : $code_api\nوب سرویس : $api\n";
-                    $t = "
-❇️ سفارش  {$sefaresh}
-
-• تعداد سفارش  : {$count}
-• لینک  : {$link}
-‌‌‌‌
-ـ 👤 : <a href='tg://user?id={$fid}'>{$first_name}</a>| : <code>{$fid}</code>
-کد پیگیری ربات : {$code}
-$tt
-قیمت فاکتور : {$price}
-تاریخ ثبت : {$date}";
-                } else {
-                    $t = "❇️ سفارش  {$sefaresh}
-
-• تعداد سفارش  : {$count}
-• لینک : {$link}
-‌‌‌
-ـ 👤 : <a href='tg://user?id={$fid}'>{$first_name}</a> |  <code>{$fid}</code>
-کد پیگیری ربات : {$code}
-قیمت فاکتور : {$price}
-تاریخ ثبت : {$date}";
+            case 'link_pattern_mismatch':
+                $t = '❌ ورودی با قالب لینک این محصول مطابقت ندارد.';
+                if ($data) {
+                    $t .= "\n\n" . $data;
                 }
                 break;
-
             case 'order_receipt_ok':
-                $link = $data[0];
+                $link = escapeHtml((string) $data[0]);
                 $count = $data[1];
                 $price = nformat((float) $data[2]);
                 $code = $data[3];
-                $product_name = $data[4];
-                $date = jdate('Y/m/d - H:i:s');
+                $product_name = escapeHtml((string) $data[4]);
+                $date = jdate('Y/m/d - H:i:s', $data[5] ?? '');
+                $discount = $data[6] ?? null;
+                $price_text = $discount ? order_discount_receipt_text($discount) : "💸 مبلغ سفارش : {$price} تومان";
                 $t = "✅ سفارش شما با موفقیت ثبت شد !
 
 🔰 نوع سفارش : {$product_name}
 💠 تعداد : {$count}
 🔗 اطلاعات سفارش : {$link}
-💸 مبلغ سفارش : {$price} تومان
+{$price_text}
 🔍 کد پیگیری شما : {$code}
 ⏳ زمان ثبت : {$date}
 
@@ -1083,61 +1089,69 @@ $tt
             case 'order_go':
                 $order_info = $data[0];
                 $code = type_text($order_info['id'], 'c');
-                $channel = $data[1];
-                $time = jdate('H:i:s');
-                $date = jdate('Y/m/d');
+                $channel = channel_tag($data[1]);
+                $channel_line = $channel !== '' ? "📣 | {$channel}\n" : '';
+                $time = jdate('H:i:s', $order_info['notice_at'] ?? '');
+                $date = jdate('Y/m/d', $order_info['notice_at'] ?? '');
 
                 $t = "♻️ سفارش شما با کد پیگیری {$code} در تاریخ {$date} و ساعت {$time} تایید شد و به زودی انجام میشود !
 
 👈 لطفا تا زمان انجام سفارش خود صبور باشید.
 
-📣 | @{$channel}
-🤖 | @{$idbot}";
+{$channel_line}🤖 | @{$idbot}";
 
                 break;
             case 'order_confirmation':
                 $order_info = $data[0];
+                $discount_text = order_discount_receipt_text($order_info['discount'] ?? null);
+                $discount_text = $discount_text !== '' ? $discount_text . "\n\n" : '';
                 $code = type_text($order_info['id'], 'c');
-                $channel = $data[1];
-                $time = jdate('H:i:s');
-                $date = jdate('Y/m/d');
+                $channel = channel_tag($data[1]);
+                $channel_line = $channel !== '' ? "📣 | {$channel}\n" : '';
+                $time = jdate('H:i:s', $order_info['notice_at'] ?? '');
+                $date = jdate('Y/m/d', $order_info['notice_at'] ?? '');
 
                 $t = "✅  سفارش شما با کد پیگیری {$code} در تاریخ {$date} و ساعت {$time} با موفقیت تکمیل شد !
 
-📣 | @{$channel}
-🤖 | @{$idbot}";
+{$discount_text}{$channel_line}🤖 | @{$idbot}";
 
                 break;
             case 'order_cancel':
                 $order_info = $data[0];
+                $discount_text = order_discount_receipt_text($order_info['discount'] ?? null);
+                $discount_text = $discount_text !== '' ? $discount_text . "\n\n" : '';
                 $code = type_text($order_info['id'], 'c');
-                $amount = $order_info['price'];
-                $channel = $data[1];
-                $time = jdate('H:i:s');
-                $date = jdate('Y/m/d');
+                $refund_line = '';
+                if (num_calc($order_info['price']) > 0) {
+                    $amount = nformat($order_info['price']);
+                    $refund_line = "👈 مبلغ {$amount} تومان به حساب شما عودت داده شد.\n\n";
+                }
+                $channel = channel_tag($data[1]);
+                $channel_line = $channel !== '' ? "📣 | {$channel}\n" : '';
+                $time = jdate('H:i:s', $order_info['notice_at'] ?? '');
+                $date = jdate('Y/m/d', $order_info['notice_at'] ?? '');
 
                 $t = "❌  سفارش شما با کد پیگیری {$code} در تاریخ {$date} و ساعت {$time} بررسی شد و بنا به دلایلی لغو شد!
 
-👈 مبلغ {$amount} تومان به حساب شما عودت داده شد.
-
-📣 | @{$channel}
-🤖 | @{$idbot}";
+{$discount_text}{$refund_line}{$channel_line}🤖 | @{$idbot}";
 
                 break;
             case 'order_partial':
                 $order_info = $data[0];
+                $discount_text = order_discount_receipt_text($order_info['discount'] ?? null);
+                $discount_text = $discount_text !== '' ? $discount_text . "\n\n" : '';
                 $code = type_text($order_info['id'], 'c');
-                $back = $data[1];
-                $channel = $data[2];
-                $time = jdate('H:i:s');
-                $date = jdate('Y/m/d');
+                $back = nformat($data[1]);
+                $channel = channel_tag($data[2]);
+                $channel_line = $channel !== '' ? "📣 | {$channel}\n" : '';
+                $time = jdate('H:i:s', $order_info['notice_at'] ?? '');
+                $date = jdate('Y/m/d', $order_info['notice_at'] ?? '');
 
                 $t = "✳️ سفارش شما با کد پیگیری {$code} در تاریخ {$date} و ساعت {$time} بررسی شد و بنا به دلایلی کامل انجام نشد!
 
-👈 مبلغ {$back} تومان بابت باقی مانده سفارش به حساب شما عودت داده شد.
+{$discount_text}👈 مبلغ {$back} تومان بابت باقی مانده سفارش به حساب شما عودت داده شد.
 
-📣 | @{$channel}
-🤖 | @{$idbot}.";
+{$channel_line}🤖 | @{$idbot}.";
 
                 break;
             case 'not_category':
@@ -1147,27 +1161,8 @@ $tt
                 $t = "✅ لطفا برای ثبت سفارش سریع فقط عدد محصول را ارسال کنید.";
                 break;
             case 'result_order_inline':
-                $status = $data;
-                $en_status = [
-                    'pending',
-                    'processing',
-                    'in progress',
-                    'completed',
-                    'canceled',
-                    'partial'
-                ];
-                $fa_status = [
-                    '〰️ در صف انتظار',
-                    '🔘 درحال پردازش',
-                    '♻️ درحال انجام',
-                    '✅ تکمیل شده',
-                    '❌ لغو شده',
-                    '💢 ناتمام'
-                ];
-
-                $status_fa = str_replace($en_status, $fa_status, $status);
-
-                $t = 'وضعیت سفارش : ' . $status_fa;
+                $status = is_array($data) ? $data['status'] : $data;
+                $t = 'وضعیت سفارش: ' . user_order_status_label($status);
                 break;
             case 'fast_order_help':
                 $t = "\n✅ با کلیک بر روی هر محصول میتوانید مشخصات آن محصول را مشاهده کنید.\n• برای سفارش سریع هر محصول میتوانید عدد آن را ارسال کنید.";
@@ -1182,23 +1177,19 @@ $tt
 ⬇️ حداقل : $min | ⬆️ حداکثر : $max ⚡️ سفارش سریع : $id";
                 break;
             case 'move_balance':
-                $min = $data['0'];
-                $balance = nformat((float) $data['1']);
+                $min = nformat($data['0']);
+                $balance = nformat($data['1']);
                 $t = "💰 در این بخش میتوانید موجودی داخل ربات را برای بقیه کاربران منتقل کنید.\n⚠️ توجه : حتما هردو کاربر باید عضو ربات باشند.\n لطفا ایدی عددی کاربر مقصد را وارد کنید :
 
 💰 حداقل مبلغ برای انتقال : {$min} تومان
 💰 موجودی فعلی شما : {$balance}";
                 break;
             case 'min_move_balance':
-                $min = $data;
+                $min = nformat($data);
                 $t = "❌ حداقل موجودی برای انتقال {$min} تومان میباشد.";
                 break;
             case 'off_move_balance':
                 $t = "❌ این بخش غیرفعال میباشد.";
-                break;
-            case 'min_charge_code':
-                $min = nformat((float) $data);
-                $t = "❌ حداقل موجودی برای استفاده از کد شارژ باید {$min} تومان باشد.";
                 break;
             case 'off_charge_code':
                 $t = "❌ این بخش غیرفعال میباشد.";
@@ -1242,15 +1233,15 @@ $tt
                 $t = "❌ لطفا فقط عدد ارسال کنید.";
                 break;
             case 'move_balance_not_enough':
-                $min = $data['0'];
-                $max = $data['1'];
+                $min = nformat($data['0']);
+                $max = nformat($data['1']);
                 $t = "⭕️ مبلغ انتقال میبایست بین $min تومان الی $max تومان باشد.";
                 break;
             case 'ok_move_balance':
                 $t = "✅ با موفقیت انجام شد.";
                 break;
             case 'receive_balance':
-                $k = $data['0'];
+                $k = nformat($data['0']);
                 $id = $data['1'];
                 $t = "🔰 مقدار $k تومان از طرف کاربر $id برای شما واریز شد.";
                 break;
@@ -1258,7 +1249,7 @@ $tt
                 $t = "🎁 کد شارژ را وارد کنید :";
                 break;
             case 'ok_charge_code':
-                $amount = $data;
+                $amount = nformat($data);
                 $t = "💎 کد شارژ به مقدار $amount با موفقیت ثبت شد !";
                 break;
             case 'wrong_charge_code':
@@ -1281,8 +1272,12 @@ $tt
                 $t = "❌ لطفا عددی از بازه $min تومان الی {$max} تومان وارد کنید.";
                 break;
             case 'send_receipt_photo':
-                $amount = nformat((float) $data);
-                $t = "💰 مبلغ درخواستی شما $amount تومان میباشد.
+                $amount = nformat(is_array($data) ? $data[0] : $data);
+                $bank_amount = is_array($data) ? $data[1] : null;
+                $bank_line = $bank_amount !== null
+                    ? "\n💳 مبلغ انتقال بانکی: " . nformat($bank_amount, 0) . ' تومان'
+                    : '';
+                $t = "💰 مبلغ شارژ کیف پول شما {$amount} تومان است.{$bank_line}
 📸 لطفا عکس فیش واریزی خود را ارسال کنید :";
                 break;
             case 'ok_offline_payment':
@@ -1301,13 +1296,13 @@ $tt
             case 'starz_payment_amount':
                 $min = $data[0];
                 $max = $data[1];
-                $price = nformat((float) $data[2]);
+                $price = nformat($data[2]);
                 $t = "⭐️ لطفا تعداد استارز مورد نظر خود را وارد کنید:
 
 📊 محدوده مجاز: $min تا $max استارز
 💰 نرخ تبدیل: هر استارز = $price تومان
 
-💡 مثال: اگر $min استارز وارد کنید، " . nformat((float) ($min * $data[2])) . " تومان به حساب شما اضافه می‌شود.";
+💡 مثال: اگر $min استارز وارد کنید، " . nformat(num_calc($min) * num_calc($data[2])) . " تومان به حساب شما اضافه می‌شود.";
                 break;
             case 'starz_payment_help':
                 $t = "پس از پرداخت ، حساب شما بصورت خودکار شارژ خواهد شد";
@@ -1321,12 +1316,11 @@ $tt
                 break;
             case 'starz_payment_ok':
                 $starz_amount = $data[0];
-                $irt_amount = $data[1];
+                $irt_amount = nformat($data[1]);
                 $user = $data[2];
                 $old_balance = $user['balance'];
-                $new_balance = $old_balance + $irt_amount;
-                $new_balance = nformat((float) $new_balance);
-                $old_balance = nformat((float) $old_balance);
+                $new_balance = nformat(num_calc($old_balance) + num_calc($data[1]));
+                $old_balance = nformat($old_balance);
                 $date = jdate('Y/m/d - H:i:s');
                 $t = "✅ پرداخت شما با موفقیت انجام شد !
 💠 مقدار استارز پرداختی : $starz_amount
@@ -1339,9 +1333,6 @@ $tt
                 break;
             case 'off_starz_payment':
                 $t = "❌ پرداخت با استارز موقتا غیرفعال میباشد.";
-                break;
-            default:
-                $t = '👈 لطفا انتخاب کنید :';
                 break;
         }
         return $t;

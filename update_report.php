@@ -1,8 +1,7 @@
 <?php
 define('maindir', __DIR__);
-require maindir . '/config.php';
+require_once maindir . '/config.php';
 
-// ── validate key ─────────────────────────────────────────────────────────────
 $key = $_GET['k'] ?? '';
 if (!preg_match('/^[a-f0-9]{32}$/', $key)) {
     http_response_code(404);
@@ -21,70 +20,90 @@ if (!$d) {
     exit;
 }
 
-// ── data extraction ───────────────────────────────────────────────────────────
-$type          = (int) ($d['type'] ?? 0);
-$type_label    = htmlspecialchars($d['type_label'] ?? 'نامشخص');
-$api           = htmlspecialchars($d['api'] ?? '');
-$ts            = (int) ($d['timestamp'] ?? 0);
-$add_count     = (int) ($d['add_count'] ?? 0);
-$off_count     = (int) ($d['off_count'] ?? 0);
-$category      = htmlspecialchars($d['category'] ?? '');
-$category_new  = (bool) ($d['category_new'] ?? false);
-$settings      = $d['settings'] ?? [];
-$disabled      = $d['disabled_products'] ?? [];
-$products_list = $d['products'] ?? [];
+require_once ROOTPATH . '/bot_file/function/helpers.php';
+render_update_report($d);
 
-$date_str = $ts ? date('Y/m/d', $ts) . ' — ' . date('H:i:s', $ts) : '—';
+function render_update_report($d): void
+{
+    $type          = (int) ($d['type'] ?? 0);
+    $type_label    = htmlspecialchars($d['type_label'] ?? 'نامشخص');
+    $api           = htmlspecialchars($d['api'] ?? '');
+    $ts            = (int) ($d['timestamp'] ?? 0);
+    $add_count     = (int) ($d['add_count'] ?? 0);
+    $off_count     = (int) ($d['off_count'] ?? 0);
+    $category      = htmlspecialchars($d['category'] ?? '');
+    $category_new  = (bool) ($d['category_new'] ?? false);
+    $settings      = $d['settings'] ?? [];
+    $disabled      = $d['disabled_products'] ?? [];
+    $products_list = $d['products'] ?? [];
+    $currency_label = ($d['sales']['currency'] ?? 'irt') === 'usd' ? 'دلار' : 'تومان';
+    $scale = max(0.0000000001, (float) ($d['sales']['scale'] ?? 1));
+    $format_price = static fn ($value, $decimals = 6) => nformat($scale === 1.0 ? $value : (float) $value / $scale, $decimals);
+    $uses_supplier_number = !isset($d['sales']) && ($settings['currency'] ?? null) === 'usd' && empty($settings['convert_usd'] ?? 1);
+    $price_note = $uses_supplier_number ? 'عددهای قیمت از وب‌سرویس و بدون تبدیل ارزی ثبت شده‌اند.' : "مبالغ به {$currency_label} هستند.";
 
-// ── type icon ─────────────────────────────────────────────────────────────────
-$icons = [2 => '🛍', 5 => '📦', 6 => '🔄', 7 => '📂'];
-$icon  = $icons[$type] ?? '📋';
+    $date_str = $ts ? date('Y/m/d', $ts) . ' — ' . date('H:i:s', $ts) : '—';
 
-// ── settings rows (type 6) ────────────────────────────────────────────────────
-$settings_html = '';
-if ($type === 6 && !empty($settings)) {
-    $rows = [
-        'name'    => 'بروزرسانی نام',
-        'price'   => 'بروزرسانی قیمت',
-        'min'     => 'بروزرسانی محدوده + وضعیت',
-        'info'    => 'بروزرسانی توضیحات',
-        'convert' => 'تبدیل دلار به تومان',
-    ];
-    $tbr = '';
-    foreach ($rows as $k => $label) {
-        $on  = !empty($settings[$k]);
-        $b   = $on
-            ? '<span class="badge on">✔ فعال</span>'
-            : '<span class="badge off">✘ غیرفعال</span>';
-        $tbr .= "<tr><td>{$label}</td><td>{$b}</td></tr>";
-    }
-    if (!empty($settings['price'])) {
-        $pt   = (($settings['price_type'] ?? 1) == 1) ? 'فقط افزایش 📈' : 'همیشه بروز 🔄';
-        $tbr .= "<tr><td>نوع قیمت‌گذاری</td><td><span class='badge info'>{$pt}</span></td></tr>";
-    }
-    if (!empty($settings['up'])) {
-        $tbr .= '<tr><td>درصد افزایش قیمت</td><td>' . htmlspecialchars((string) $settings['up']) . '%</td></tr>';
-    }
-    if (!empty($settings['round'])) {
-        $tbr .= '<tr><td>رند کردن</td><td>' . htmlspecialchars((string) $settings['round']) . '</td></tr>';
-    }
-    $settings_html = "
+    $icons = [2 => '🛍', 5 => '📦', 6 => '🔄', 7 => '📂'];
+    $icon  = $icons[$type] ?? '📋';
+
+    $settings_html = '';
+    if ($type === 6 && !empty($settings)) {
+        $rows = [
+            'name'    => 'بروزرسانی نام',
+            'price'   => 'بروزرسانی قیمت فروش',
+            'min'     => 'بروزرسانی محدوده + وضعیت',
+            'info'    => 'بروزرسانی توضیحات',
+        ];
+        if (array_key_exists('cost', $settings)) {
+            $settings['cost'] = !empty($settings['price']) || !empty($settings['cost']);
+            $rows['cost'] = 'بروزرسانی قیمت خرید';
+        }
+        $tbr = '';
+        foreach ($rows as $k => $label) {
+            $on  = !empty($settings[$k]);
+            $b   = $on
+                ? '<span class="badge on">✔ فعال</span>'
+                : '<span class="badge off">✘ غیرفعال</span>';
+            $tbr .= "<tr><td>{$label}</td><td>{$b}</td></tr>";
+        }
+        $currency_labels = ['usd' => 'دلار', 'irt' => 'تومان', 'irr' => 'ریال'];
+        $currency = $currency_labels[$settings['currency'] ?? ''] ?? (!empty($settings['convert']) ? $currency_labels['usd'] : null);
+        if ($currency !== null) {
+            $tbr .= "<tr><td>واحد قیمت وب‌سرویس</td><td>{$currency}</td></tr>";
+        }
+        if (!empty($settings['price'])) {
+            $pt   = (($settings['price_type'] ?? 1) == 1) ? 'فقط افزایش 📈' : 'همیشه بروز 🔄';
+            $tbr .= "<tr><td>نوع قیمت‌گذاری</td><td><span class='badge info'>{$pt}</span></td></tr>";
+        }
+        if (!empty($settings['up'])) {
+            $tbr .= '<tr><td>درصد افزایش قیمت</td><td>' . htmlspecialchars((string) $settings['up']) . '%</td></tr>';
+        }
+        $keep_usd = ($settings['currency'] ?? null) === 'usd' && $currency_label === 'تومان' && empty($settings['convert_usd'] ?? 1);
+        $round = $settings['round_display'] ?? ($settings['round'] ?? 0);
+        if ($round != 0) {
+            $round_unit = !empty($settings['round_in_usd']) ? 'دلار' : $currency_label;
+            $tbr .= '<tr><td>رند کردن</td><td>' . nformat($round, 10) . ' ' . $round_unit . '</td></tr>';
+        }
+        if (($settings['currency'] ?? null) === 'usd' && $currency_label === 'تومان') {
+            $tbr .= '<tr><td>تبدیل دلار به تومان</td><td>' . ($keep_usd ? 'خاموش' : 'روشن') . '</td></tr>';
+        }
+        $settings_html = "
     <div class='card'>
       <h2>⚙️ تنظیمات استفاده‌شده</h2>
       <table class='data-table'><tbody>{$tbr}</tbody></table>
     </div>";
-}
-
-// ── disabled products (type 6) ────────────────────────────────────────────────
-$disabled_html = '';
-if (!empty($disabled)) {
-    $rows2 = '';
-    foreach ($disabled as $i => $p) {
-        $pname   = htmlspecialchars((string) ($p['name'] ?? '—'));
-        $service = htmlspecialchars((string) ($p['service'] ?? '—'));
-        $rows2  .= '<tr><td>' . ($i + 1) . "</td><td>{$service}</td><td class='col-name'>{$pname}</td></tr>";
     }
-    $disabled_html = "
+
+    $disabled_html = '';
+    if (!empty($disabled)) {
+        $rows2 = '';
+        foreach ($disabled as $i => $p) {
+            $pname   = htmlspecialchars((string) ($p['name'] ?? '—'));
+            $service = htmlspecialchars((string) ($p['service'] ?? '—'));
+            $rows2  .= '<tr><td>' . ($i + 1) . "</td><td>{$service}</td><td class='col-name'>{$pname}</td></tr>";
+        }
+        $disabled_html = "
     <div class='card danger'>
       <h2>⛔ محصولات غیرفعال‌شده (" . count($disabled) . ")</h2>
       <p class='note'>این محصولات در وب‌سرویس یافت نشدند و به همین دلیل غیرفعال شدند.</p>
@@ -93,15 +112,14 @@ if (!empty($disabled)) {
         <tbody>{$rows2}</tbody>
       </table>
     </div>";
-}
+    }
 
-// ── category info (type 7) ────────────────────────────────────────────────────
-$category_html = '';
-if ($type === 7 && $category !== '') {
-    $new_badge = $category_new
-        ? "<span class='badge on'>دسته جدید ایجاد شد</span>"
-        : "<span class='badge info'>دسته از قبل موجود بود</span>";
-    $category_html = "
+    $category_html = '';
+    if ($type === 7 && $category !== '') {
+        $new_badge = $category_new
+            ? "<span class='badge on'>دسته جدید ایجاد شد</span>"
+            : "<span class='badge info'>دسته از قبل موجود بود</span>";
+        $category_html = "
     <div class='card'>
       <h2>📂 دسته‌بندی</h2>
       <table class='data-table'><tbody>
@@ -109,98 +127,91 @@ if ($type === 7 && $category !== '') {
         <tr><td>وضعیت</td><td>{$new_badge}</td></tr>
       </tbody></table>
     </div>";
-}
-
-// ── summary stats ─────────────────────────────────────────────────────────────
-$stats = "<div class='stats'>";
-$stats .= "<div class='stat green'><div class='stat-num'>{$add_count}</div><div class='stat-lbl'>" . ($type === 6 ? 'محصول بروز شد' : 'محصول اضافه شد') . "</div></div>";
-if ($type === 6) {
-    $stats .= "<div class='stat red'><div class='stat-num'>{$off_count}</div><div class='stat-lbl'>محصول غیرفعال شد</div></div>";
-}
-if (!empty($products_list)) {
-    $stats .= "<div class='stat blue'><div class='stat-num'>" . count($products_list) . "</div><div class='stat-lbl'>در جدول گزارش</div></div>";
-}
-$stats .= "</div>";
-
-// ── products table ────────────────────────────────────────────────────────────
-$products_html = '';
-if (!empty($products_list)) {
-    $is_update = ($type === 6);
-    $has_usd   = false;
-    foreach ($products_list as $p) {
-        if (!empty($p['price_usd'])) { $has_usd = true; break; }
     }
 
-    $has_unit = false;
-    foreach ($products_list as $p) {
-        if (isset($p['unit_price'])) { $has_unit = true; break; }
+    $stats = "<div class='stats'>";
+    $stats .= "<div class='stat green'><div class='stat-num'>{$add_count}</div><div class='stat-lbl'>" . ($type === 6 ? 'محصول بروز شد' : 'محصول اضافه شد') . "</div></div>";
+    if ($type === 6) {
+        $stats .= "<div class='stat red'><div class='stat-num'>{$off_count}</div><div class='stat-lbl'>محصول غیرفعال شد</div></div>";
     }
-    $has_cost = false;
-    foreach ($products_list as $p) {
-        if (isset($p['cost_price'])) { $has_cost = true; break; }
+    if (!empty($products_list)) {
+        $stats .= "<div class='stat blue'><div class='stat-num'>" . count($products_list) . "</div><div class='stat-lbl'>در جدول گزارش</div></div>";
     }
+    $stats .= "</div>";
 
-    $rows_html = '';
-    foreach ($products_list as $i => $p) {
-        $pname    = htmlspecialchars((string) ($p['name'] ?? '—'));
-        $service  = htmlspecialchars((string) ($p['service'] ?? '—'));
-        $min      = (int) ($p['min'] ?? 0);
-        $max      = (int) ($p['max'] ?? 0);
-        $price_usd = (float) ($p['price_usd'] ?? 0);
-
-        $cost_cell = $has_cost ? ('<td>' . number_format((float) ($p['cost_price'] ?? 0)) . '</td>') : '';
-
-        if ($is_update) {
-            $old_p = number_format((float) ($p['old_price'] ?? 0));
-            $new_p = number_format((float) ($p['new_price'] ?? 0));
-            $changed = ($p['old_price'] ?? 0) != ($p['new_price'] ?? 0);
-            $price_cells = "<td>{$old_p}</td><td class='" . ($changed ? 'price-changed' : '') . "'>{$new_p}</td>";
-        } else {
-            $price_cells = "<td>" . number_format((float) ($p['price'] ?? 0)) . "</td>";
+    $products_html = '';
+    if (!empty($products_list)) {
+        $is_update = ($type === 6);
+        $has_usd   = false;
+        foreach ($products_list as $p) {
+            if (!empty($p['price_usd'])) { $has_usd = true; break; }
         }
 
-        $unit_cell = '';
-        if ($has_unit) {
-            $uv = (float) ($p['unit_price'] ?? 0);
-            if (floor($uv) == $uv) {
-                $unit_txt = number_format($uv);
+        $has_unit = false;
+        foreach ($products_list as $p) {
+            if (isset($p['unit_price'])) { $has_unit = true; break; }
+        }
+        $has_cost = false;
+        foreach ($products_list as $p) {
+            if (isset($p['cost_price'])) { $has_cost = true; break; }
+        }
+
+        $rows_html = '';
+        foreach ($products_list as $i => $p) {
+            $pname    = htmlspecialchars((string) ($p['name'] ?? '—'));
+            $service  = htmlspecialchars((string) ($p['service'] ?? '—'));
+            $min      = (int) ($p['min'] ?? 0);
+            $max      = (int) ($p['max'] ?? 0);
+            $price_usd = (float) ($p['price_usd'] ?? 0);
+
+            $cost_cell = $has_cost ? ('<td>' . $format_price($p['cost_price'] ?? 0, 6) . '</td>') : '';
+
+            if ($is_update) {
+                $old_p = $format_price($p['old_price'] ?? 0, 6);
+                $new_p = $format_price($p['new_price'] ?? 0, 6);
+                $changed = num_round($p['old_price'] ?? 0) !== num_round($p['new_price'] ?? 0);
+                $price_cells = "<td>{$old_p}</td><td class='" . ($changed ? 'price-changed' : '') . "'>{$new_p}</td>";
             } else {
-                $unit_txt = rtrim(rtrim(number_format($uv, 3), '0'), '.');
+                $price_cells = "<td>" . $format_price($p['price'] ?? 0, 6) . "</td>";
             }
-            $unit_cell = "<td class='col-unit'>{$unit_txt}</td>";
+
+            $unit_cell = '';
+            if ($has_unit) {
+                $unit_txt = $format_price($p['unit_price'] ?? 0, 10);
+                $unit_cell = "<td class='col-unit'>{$unit_txt}</td>";
+            }
+
+            $usd_cell = $has_usd ? ('<td>' . ($price_usd > 0 ? '$' . nformat($price_usd, 10, '.', ',') : '—') . '</td>') : '';
+
+            $rows_html .= "<tr data-idx='" . ($i + 1) . "' data-name='" . htmlspecialchars(strtolower((string) ($p['name'] ?? '')), ENT_QUOTES) . "'>";
+            $rows_html .= "<td class='row-num'>" . ($i + 1) . "</td>";
+            $rows_html .= "<td class='col-name'>{$pname}</td>";
+            $rows_html .= "<td class='col-service'>{$service}</td>";
+            $rows_html .= $cost_cell;
+            $rows_html .= $price_cells;
+            $rows_html .= $unit_cell;
+            $rows_html .= $usd_cell;
+            $rows_html .= "<td>{$min}</td><td>{$max}</td>";
+            $rows_html .= "</tr>\n";
         }
 
-        $usd_cell = $has_usd ? ('<td>' . ($price_usd > 0 ? '$' . number_format($price_usd, 4) : '—') . '</td>') : '';
+        $cost_header = $has_cost ? '<th>قیمت خرید</th>' : '';
+        if ($is_update) {
+            $price_headers = "<th>فروش قبلی</th><th>فروش جدید</th>";
+        } else {
+            $price_headers = "<th>قیمت فروش</th>";
+        }
+        $unit_header = $has_unit ? '<th>هزینه هر واحد</th>' : '';
+        $usd_header = $has_usd ? '<th>قیمت دلاری</th>' : '';
 
-        $rows_html .= "<tr data-idx='" . ($i + 1) . "' data-name='" . htmlspecialchars(strtolower((string) ($p['name'] ?? '')), ENT_QUOTES) . "'>";
-        $rows_html .= "<td class='row-num'>" . ($i + 1) . "</td>";
-        $rows_html .= "<td class='col-name'>{$pname}</td>";
-        $rows_html .= "<td class='col-service'>{$service}</td>";
-        $rows_html .= $cost_cell;
-        $rows_html .= $price_cells;
-        $rows_html .= $unit_cell;
-        $rows_html .= $usd_cell;
-        $rows_html .= "<td>{$min}</td><td>{$max}</td>";
-        $rows_html .= "</tr>\n";
-    }
-
-    $cost_header = $has_cost ? '<th>قیمت سایت</th>' : '';
-    if ($is_update) {
-        $price_headers = "<th>فروش قبلی</th><th>فروش جدید</th>";
-    } else {
-        $price_headers = "<th>قیمت فروش</th>";
-    }
-    $unit_header = $has_unit ? '<th>هزینه هر واحد</th>' : '';
-    $usd_header = $has_usd ? '<th>قیمت دلاری</th>' : '';
-
-    $total = count($products_list);
-    $products_html = "
+        $total = count($products_list);
+        $products_html = "
     <div class='card' id='products-card'>
       <div class='products-header'>
         <h2>📦 جزئیات محصولات <span class='total-badge'>{$total}</span></h2>
         <input type='search' id='search-box' placeholder='🔍 جستجوی نام یا سرویس...' oninput='filterTable(this.value)' autocomplete='off'>
       </div>
-      <p class='note'>«قیمت سایت» نرخ وب‌سرویس و «قیمت فروش» نرخ ثبت‌شده در ربات است. «هزینه هر واحد» قیمت هر یک عدد است که دقیقاً با همان تابع محاسبهٔ ربات هنگام فروش به‌دست می‌آید.</p>
+      <p class='note'>{$price_note} «قیمت خرید» نرخ وب‌سرویس و «قیمت فروش» نرخ ثبت‌شده در ربات است. «هزینه هر واحد» قیمت هر یک عدد است که دقیقاً با همان تابع محاسبهٔ ربات هنگام فروش به‌دست می‌آید.</p>
       <div class='table-wrap'>
         <table class='data-table' id='products-table'>
           <thead>
@@ -226,9 +237,9 @@ if (!empty($products_list)) {
         <button class='pg-btn' id='pg-next' onclick='changePage(1)'>بعدی &#8249;</button>
       </div>
     </div>";
-}
+    }
 
-?><!DOCTYPE html>
+    ?><!DOCTYPE html>
 <html dir="rtl" lang="fa">
 <head>
   <meta charset="UTF-8">
@@ -243,10 +254,8 @@ if (!empty($products_list)) {
       padding: 24px 16px 60px;
     }
     .wrap { max-width: 1100px; margin: 0 auto; }
-    /* جدول محصولات از یک ظرف عریض‌تر و مستقل استفاده می‌کند تا روی دسکتاپ ستون‌های بیشتری راحت جا شوند */
     .wrap-wide { max-width: 1560px; margin: 0 auto; }
 
-    /* Header */
     .header {
       background: linear-gradient(135deg, #1a73e8, #0d47a1);
       color: #fff;
@@ -259,7 +268,6 @@ if (!empty($products_list)) {
     .header .meta { font-size: 13px; opacity: .85; line-height: 1.9; }
     .header .meta span { margin-left: 20px; }
 
-    /* Stats */
     .stats { display: flex; gap: 14px; margin-bottom: 20px; flex-wrap: wrap; }
     .stat {
       flex: 1 1 130px;
@@ -275,7 +283,6 @@ if (!empty($products_list)) {
     .stat-num  { font-size: 34px; font-weight: 700; }
     .stat-lbl  { font-size: 12px; margin-top: 4px; opacity: .9; }
 
-    /* Card */
     .card {
       background: #fff;
       border-radius: 12px;
@@ -298,7 +305,6 @@ if (!empty($products_list)) {
       border-right: 3px solid #f39c12;
     }
 
-    /* Base table */
     .data-table {
       width: 100%;
       border-collapse: collapse;
@@ -321,7 +327,6 @@ if (!empty($products_list)) {
     .data-table tbody tr:last-child td { border-bottom: none; }
     .data-table tbody tr:hover td { background: #f5f8ff; }
 
-    /* Badge */
     .badge {
       display: inline-block; padding: 3px 10px;
       border-radius: 20px; font-size: 12px; font-weight: 600;
@@ -330,7 +335,6 @@ if (!empty($products_list)) {
     .badge.off  { background: #fce4e4; color: #e74c3c; }
     .badge.info { background: #e3f2fd; color: #1565c0; }
 
-    /* Products card overrides */
     #products-card { padding-bottom: 16px; }
     .products-header {
       display: flex;
@@ -369,7 +373,7 @@ if (!empty($products_list)) {
       border-radius: 8px;
       border: 1px solid #f0f0f0;
     }
-    /* اولویت این قانون باید از ".data-table td { white-space: nowrap }" بالاتر باشد، وگرنه اسم بلند از کادر بیرون می‌زند */
+    /* must outrank ".data-table td { white-space: nowrap }", or long names overflow */
     .data-table th.col-name, .data-table td.col-name {
       max-width: 240px; min-width: 120px;
       white-space: normal; word-break: break-word; overflow-wrap: break-word;
@@ -381,7 +385,6 @@ if (!empty($products_list)) {
     .row-num { text-align: center; color: #aaa; font-size: 12px; }
     .price-changed { color: #27ae60; font-weight: 700; }
 
-    /* تغییر اندازه دستی ستون‌های جدول گزارش */
     #products-table th { position: relative; }
     #products-table .col-resizer {
       position: absolute;
@@ -403,7 +406,6 @@ if (!empty($products_list)) {
       padding: 32px; font-size: 14px;
     }
 
-    /* Pagination */
     .pagination-bar {
       display: flex; align-items: center; justify-content: center;
       gap: 12px; margin-top: 14px; flex-wrap: wrap;
@@ -419,12 +421,10 @@ if (!empty($products_list)) {
     .pg-btn:disabled { background: #ccc; cursor: default; }
     #pg-info { font-size: 13px; color: #555; min-width: 100px; text-align: center; }
 
-    /* Footer */
     .footer {
       text-align: center; font-size: 12px; color: #aaa; margin-top: 24px;
     }
 
-    /* Responsive tweaks */
     @media (max-width: 600px) {
       .header { padding: 18px; }
       .header h1 { font-size: 18px; }
@@ -515,7 +515,6 @@ function changePage(dir) {
   renderPage();
 }
 
-// init
 visibleRows = getAllRows();
 renderPage();
 
@@ -568,3 +567,5 @@ renderPage();
 <?php endif; ?>
 </body>
 </html>
+<?php
+}

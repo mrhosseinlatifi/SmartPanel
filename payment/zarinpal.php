@@ -1,12 +1,11 @@
 <?php
 
-define('ZARINPAL_REQUEST_URL', 'https://api.zarinpal.com/pg/v4/payment/request.json');  // Request payment token
-define('ZARINPAL_VERIFY_URL', 'https://api.zarinpal.com/pg/v4/payment/verify.json');    // Verify payment
-define('ZARINPAL_PAYMENT_URL', 'https://www.zarinpal.com/pg/StartPay/');                // Redirect to payment page
+define('ZARINPAL_REQUEST_URL', 'https://api.zarinpal.com/pg/v4/payment/request.json');
+define('ZARINPAL_VERIFY_URL', 'https://api.zarinpal.com/pg/v4/payment/verify.json');
+define('ZARINPAL_PAYMENT_URL', 'https://www.zarinpal.com/pg/StartPay/');
 
 $paymentEn = 'zarinpal';
-$paymentFa = 'زرین پال';
-$base_url = 'https://' . $domin . '/payment/show.php?NOK&idbot=' . $idbot;
+$base_url = payment_fail_url('error');
 
 if ($type === 'get') {
 
@@ -18,12 +17,12 @@ if ($type === 'get') {
                 "merchant_id" => $result_payment['code'],
                 "currency" => "IRT",
                 "amount" => $amount,
-                "callback_url" => 'https://' . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back',
+                "callback_url" => payment_url($domin, $paymentEn, $code, 'back'),
                 "description" => $media->text('desc_payment', [$fid, $name, $result_payment['name']]),
             ];
 
-            if ($user['payment_card'] > 0) {
-                $data_transaction['metadata']['card_pan'] = [$user['payment_card']];
+            if ($selected_payment_card !== null) {
+                $data_transaction['metadata']['card_pan'] = [$selected_payment_card];
             }
 
             if ($number) {
@@ -34,7 +33,6 @@ if ($type === 'get') {
 
             if ($result['error']) {
                 sm_channel('channel_errors',['curl_payment_error', $paymentEn, $result['error']]);
-                $base_url .= '&msg=' . $media->text('error', $paymentEn);
 
                 redirect($base_url);
             } else {
@@ -57,7 +55,6 @@ if ($type === 'get') {
                 } else {
                     $msg = $response['errors']['message'] ?? 'Invalid gateway response';
                     sm_channel('channel_errors', ['error_getway_get', $paymentEn, $msg]);
-                    $base_url .= '&msg=' . $media->text('error', $paymentEn);
 
                     redirect($base_url);
                 }
@@ -69,7 +66,7 @@ if ($type === 'get') {
                 $trackid = $payment['tracking_code'];
                 redirect_payment(ZARINPAL_PAYMENT_URL . $trackid);
             } else {
-                $base_url .= '&msg=' . $media->text('error_getway', $paymentEn);
+                $base_url = payment_fail_url('gateway');
                 redirect($base_url);
             }
             break;
@@ -95,7 +92,6 @@ if ($type === 'get') {
 
             if ($result['error']) {
                 sm_channel('channel_errors',['curl_payment_error', $paymentEn, $result['error']]);
-                $base_url .= '&msg=' . $media->text('error', $paymentEn);
 
                 redirect($base_url);
             } else {
@@ -113,25 +109,31 @@ if ($type === 'get') {
     }
 }
 
-/**
- * Function to handle cURL requests
- */
 function sendCurlRequest($url, $data)
 {
     $ch = curl_init($url);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        "accept: application/json",
-        "content-type: application/json",
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_HTTPHEADER => [
+            'Accept: application/json',
+            'Content-Type: application/json',
+        ],
+        CURLOPT_POSTFIELDS => json_encode($data),
     ]);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
     $result = curl_exec($ch);
     $err = curl_error($ch);
+    $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
     return [
         'response' => is_string($result) ? json_decode($result, true) : null,
         'error' => $err,
+        'http_code' => $http_code,
     ];
 }

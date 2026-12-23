@@ -84,7 +84,6 @@ trait admin_user_text
                         ]];
                         break;
                     default:
-                        # code...
                         break;
                 }
                 break;
@@ -103,7 +102,6 @@ trait admin_user_text
                         ]];
                         break;
                     default:
-                        # code...
                         break;
                 }
                 break;
@@ -118,7 +116,6 @@ trait admin_user_text
                         break;
 
                     default:
-                        # code...
                         break;
                 }
                 break;
@@ -168,7 +165,7 @@ trait admin_user_text
                 $fid = $data[0];
                 $first_name = $data[1];
                 $d = str_replace(' ', '_', $data[2]);
-                $text = $data[3];
+                $text = escapeHtml((string) $data[3]);
                 $id = mention_id($fid, $first_name);
                 $t = "$id | #user_$fid\nبخش : #$d\nمتن پیام : \n$text";
                 break;
@@ -195,8 +192,14 @@ trait admin_user_text
             case 'db_error':
                 $product = $data[0];
                 $fid = $data[1];
-                $error = $data[2];
+                $error = escapeHtml((string) $data[2]);
                 $t = "مشکل در ثبت سفارش در دیتابیس: \nمحصول : {$product}\n$error";
+                break;
+            case 'license_error':
+                $t = 'license Error';
+                break;
+            case 'webhook_ok':
+                $t = 'OK!';
                 break;
             case 'api_order_error':
                 $fid = $data[0];
@@ -206,14 +209,14 @@ trait admin_user_text
                 break;
             case 'api_error':
                 $product = $data[0];
-                $api = $data[1];
+                $api = escapeHtml(api_display_name($data[1]));
                 $fid = $data[2];
                 $error = $data[3];
                 $t = "مشکل در ثبت سفارشی در وب سرویس : \nوب سرویس : {$api}\nمحصول : {$product}\nشرح مشکل : $error";
                 break;
             case 'apinotfound_error':
                 $product = $data[0];
-                $api = $data[1];
+                $api = escapeHtml(api_display_name($data[1]));
                 $fid = $data[2];
                 $error = 'وب سرویس یافت نشد';
                 $t = "مشکل در ثبت سفارشی در وب سرویس : \nوب سرویس : {$api}\nمحصول : {$product}\nشرح مشکل : $error";
@@ -231,18 +234,18 @@ trait admin_user_text
                 $t = "مشکل  در ثبت سفارش : \nدسته بندی : {$category}\n$error";
                 break;
             case 'sms_error':
-                $error = $data;
+                $error = escapeHtml((string) $data);
                 $t = "مشکل در پنل پیامک \n$error";
                 break;
             case 'curl_payment_error':
-                $t = 'cURL Error ' . $data[0] . ' # : ' . json_encode($data[1], 448);
+                $t = escapeHtml('cURL Error ' . $data[0] . ' # : ' . json_encode($data[1], 448));
                 break;
             case 'ok_gift_out':
                 $code = $data[0];
                 $fid = $data[1];
                 $first_name = $data[2];
-                $req = $data[3];
-                $info = $data[4];
+                $req = nformat($data[3]);
+                $info = escapeHtml((string) $data[4]);
                 $time = jdate('Y/m/d - H:i');
                 $t = "در خواست برداشت درآمد <code>{$code}</code>
 نام : <a href ='tg://user?id=$fid'>$first_name</a>
@@ -255,21 +258,23 @@ trait admin_user_text
                 $t = "مشکل در درگاه " . $data['0'] . " : \n\n" . $data['1'];
                 break;
             case 'order_receipt':
-                $category = $data[0];
-                $product = json_decode($data[1]);
+                $category = $data['category'];
+                $product = $data['product'];
                 $sefaresh = "\n" . $category . "\n - " . $product;
-                $first_name = $data[2];
-                $fid = $data[3];
-                $price = $data['4'];
-                $count = $data['5'];
-                $link = $data[6];
-                $code = $data[7];
-                $old_balance = $data['8'];
-                $new_balance = $data['9'];
+                $first_name = $data['first_name'];
+                $fid = $data['user_id'];
+                $price = nformat($data['price']);
+                $count = $data['count'];
+                $link = escapeHtml((string) $data['link']);
+                $code = $data['id'];
+                $discount = order_discount_details($data);
+                $price_text = $discount ? order_discount_receipt_text($discount) : "قیمت فاکتور : {$price}";
 
-                $date = jdate('Y/m/d - H:i:s');
-                if ($data['10'] != 'noapi') {
-                    $api = $data['10'];
+                $date = jdate('Y/m/d - H:i:s', $data['date']);
+                $kyc_state = user_kyc_status($fid);
+                $kyc = '🔐 احراز هویت — شماره: ' . ($kyc_state['number'] ? 'بله' : 'خیر') . ' | کارت: ' . ($kyc_state['card'] ? 'بله' : 'خیر');
+                if ($data['api'] !== 'noapi') {
+                    $api = escapeHtml(api_display_name($data['api']));
                     $tt = "\nوب سرویس : $api\n";
                     $t = "
 ❇️ سفارش  {$sefaresh}
@@ -278,9 +283,10 @@ trait admin_user_text
 • لینک  : {$link}
 ‌‌‌‌
 ـ 👤 : <a href='tg://user?id={$fid}'>{$first_name}</a>| : <code>{$fid}</code>
+{$kyc}
 کد پیگیری ربات : {$code}
 $tt
-قیمت فاکتور : {$price}
+{$price_text}
 تاریخ ثبت : {$date}";
                 } else {
                     $t = "❇️ سفارش  {$sefaresh}
@@ -289,18 +295,24 @@ $tt
 • لینک : {$link}
 ‌‌‌
 ـ 👤 : <a href='tg://user?id={$fid}'>{$first_name}</a> |  <code>{$fid}</code>
+{$kyc}
 کد پیگیری ربات : {$code}
-قیمت فاکتور : {$price}
+{$price_text}
 تاریخ ثبت : {$date}";
+                }
+                if ($discount !== null) {
+                    $t .= "\n#discount_order";
                 }
                 break;
             case 'order_receipt_channel':
                 $category = $data[0];
                 $product = json_decode($data[1]);
                 $count = $data[2];
-                $price = $data[3];
+                $price = nformat($data[3]);
+                $discount = $data[5] ?? null;
+                $price_text = $discount ? order_discount_receipt_text($discount, show_code: false) : "💸قیمت : {$price}";
                 $date = jdate('Y/m/d - H:i:s');
-                $t = "🔥✅ گزارش سفارش موفق\n  ‏\n  💎 مشخصات سفارش :\n\n  📝نام محصول : {$category}\n\n  📌دسته انتخابی : {$product}\n\n  ❔تعداد : {$count}\n  💸قیمت : {$price}\n  🗓تاریخ سفارش : {$date}\n  ‏\n  ⁉️ مراحل ثبت سفارش :\n\n  ➊ وارد ربات @{$idbot} شوید.\n  ➋ موجودی خود را افزایش دهید.\n  ➌ سرویس مورد نظر خود را سفارش دهید.";
+                $t = "🔥✅ گزارش سفارش موفق\n  ‏\n  💎 مشخصات سفارش :\n\n  📝نام محصول : {$product}\n\n  📌دسته انتخابی : {$category}\n\n  ❔تعداد : {$count}\n  {$price_text}\n  🗓تاریخ سفارش : {$date}\n  ‏\n  ⁉️ مراحل ثبت سفارش :\n\n  ➊ وارد ربات @{$idbot} شوید.\n  ➋ موجودی خود را افزایش دهید.\n  ➌ سرویس مورد نظر خود را سفارش دهید.";
                 break;
             case 'ok_number':
                 $contactuser = $data[0];
@@ -327,7 +339,7 @@ $tt
             case 'payment_verify_caption':
                 $fid = $data['0'];
                 $first_name = $data['1'];
-                $caption = $data['2'];
+                $caption = escapeHtml((string) $data['2']);
                 $t = "<a href = 'tg://user?id=$fid'>$first_name</a> | #user_$fid\nمتن پیام : \n" . $caption;
                 break;
             case 'sended_pm':
@@ -344,7 +356,7 @@ $tt
 👈 لطفاً به پشتیبانی پیام دهید.";
                 break;
             case 'ok_card':
-                $t = "✅ شماره کارت شما ثبت و تایید شد !";
+                $t = '✅ شمارهٔ کارت شما تأیید شد. برای تغییر یا افزودن کارت با پشتیبانی ربات هماهنگ کنید.';
                 break;
             case 'admin_ok_payment':
                 $getway = $data['0'];
@@ -355,8 +367,9 @@ $tt
                 $number = $user['number'];
                 $payment = $data['3'];
                 $tracking_code = $payment['tracking_code'];
-                $amount = $payment['amount'];
-                $new = $user['balance'] + $amount;
+                $amount = nformat($payment['amount']);
+                $new = nformat(num_calc($user['balance']) + num_calc($payment['amount']));
+                $old_balance = nformat($user['balance']);
                 $ip = json_decode($payment['data'], true)['ip'];
                 $card = $data['4'];
                 $t = "#تراکنش جدید  $getway
@@ -364,7 +377,7 @@ $tt
     شناسه عددی : <code>$fid</code>
     شماره پیگیری : <code>$tracking_code</code>
     مبلغ پرداختی : $amount
-    موجودی قبلی : {$user['balance']}
+    موجودی قبلی : {$old_balance}
     موجودی کلی : {$new}
     شماره کاربر : <code>$number</code>
     IP : $ip
@@ -378,7 +391,7 @@ $tt
                 break;
             case 'ok_verify':
                 $card = $data;
-                $t = "کارت شما به شماره : $card ثبت شد.\nلطفا فقط از این کارت برای پرداخت استفاده نمایید";
+                $t = "✅ کارت <code>{$card}</code> تأیید شد. برای تغییر یا افزودن کارت با پشتیبانی هماهنگ کنید.";
                 break;
             case 'order_add_error':
                 $order = $data[0];
@@ -389,7 +402,7 @@ $tt
                 $t = "یک سفارش به دلیل خطا به وب سرویس ارسال نشد.\nهزینه به کاربر عودت داده شد.\nمتن خطا : " . $error."\n\nجزئیات سفارش : \nمحصول : $product\nدسته بندی : $category\nتعداد : " . $order['count'] . "\nلینک : " . $order['link'] . "\nکد پیگیری ربات : " . $order['id'];
                 break;
             case 'ok_move_balance':
-                $amount = $data[0];
+                $amount = nformat($data[0]);
                 $sender = $data[1];
                 $reciver = $data[2];
                 $date = jdate('Y/m/d - H:i');
@@ -402,12 +415,13 @@ $tt
             case 'offline_payment':
                 $fid = $data[0];
                 $first_name = type_text($data[1], 'm', $fid);
-                $caption = $data[2];
-                $amount = $data[3];
+                $caption = escapeHtml((string) $data[2]);
+                $amount = nformat($data[3]);
+                $bank_line = !empty($data[5]) ? "\n💳 مبلغ انتقال بانکی: " . nformat($data[5], 0) . ' تومان' : '';
                 $code = $data[4];
                 $t = "🟢 پرداخت آفلاین جدید
 کاربر : <a href='tg://user?id=$fid'>$first_name</a> | #user_$fid
-مبلغ : $amount
+مبلغ : $amount تومان{$bank_line}
 کد پیگیری ربات : $code
 توضیحات کاربر : $caption";
                 break;

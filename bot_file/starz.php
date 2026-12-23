@@ -1,102 +1,53 @@
 <?php
-return function (array $state)
-{
-    $pre_checkout_status = $state['pre_checkout_status'];
-    $payment_status = $state['payment_status'];
-    $invoice_payload = $state['invoice_payload'];
+
+return function (array $state): bool {
     $fid = $state['fid'];
-    $id = $state['id'];
-    $bot = $state['bot'];
-    $update = $state['update'];
-    $db = $state['db'];
-    $total_amount = $state['total_amount'];
-    $settings = $state['settings'];
-    $user = $state['user'];
-    $section_status = $state['section_status'];
-    $media = $state['media'];
-    $first_name = $state['first_name'];
-
-    if ($pre_checkout_status) {
-    if ($invoice_payload == $fid) {
-        $bot->bot('answerPreCheckoutQuery', [
-            'pre_checkout_query_id' => $id,
-            'ok' => true,
-        ]);
-    } else {
-        $bot->bot('answerPreCheckoutQuery', [
-            'pre_checkout_query_id' => $id,
-            'ok' => false,
-            'error_message' => 'Invalid payload',
-        ]);
-    }
-        return true;
-    }
-
-if ($payment_status) {
-    if (isset($update['message']['successful_payment'])) {
-        $telegram_charge_id = $update['message']['successful_payment']['telegram_payment_charge_id'];
-
-        $exists = $db->get('transactions', 'id', [
-            'tracking_code' => $telegram_charge_id,
-            'getway' => 'starz'
-        ]);
-
-        if (!$exists && $invoice_payload == $fid) {
-            $irt_amount = $total_amount * $settings['starz_rate'];
-
-            $db->insert('transactions', [
-                'status' => 1,
-                'user_id' => $fid,
-                'type' => 'payment',
-                'amount' => $irt_amount,
-                'data[JSON]' => [
-                    'starz_rate' => $settings['starz_rate'],
-                    'starz_amount' => $total_amount,
-                    'amount' => $irt_amount,
-                    'old' => $user['balance'],
-                    'new' => $user['balance'] + $irt_amount
-                ],
-                'date' => time(),
-                's_date' => time(),
-                'tracking_code' => $telegram_charge_id,
-                'getway' => 'starz'
-            ]);
-            $code = $db->id();
-
-            if (
-                $user["referral_id"] > 0 &&
-                !text_contains($user["referral_id"], 'off') &&
-                $section_status['main']['free'] &&
-                $section_status['free']['gift_payment'] &&
-                $fid != $user["referral_id"]
-            ) {
-                $gifi = (($irt_amount * $settings['gift_payment']) / 100);
-                $usResult = $db->get('users_information', '*', ['user_id' => $user["referral_id"]]);
-                $old_balance = $usResult['balance'];
-                $new_balance = $old_balance + $gifi;
-                insertTransaction('gift', $user["referral_id"], $old_balance, $new_balance, $gifi, 'GiftPayment');
-                $db->update('users_information', ['gift[+]' => $gifi, 'gift_payment[+]' => $gifi], ['user_id' => $user["referral_id"]]);
-                $bot->sm($user["referral_id"], $media->text('refral_gift_payment', [$fid, $first_name, $irt_amount, $gifi]));
-            }
-
-            $db->update('users_information', [
-                'balance[+]' => $irt_amount,
-                'amount_paid[+]' => $irt_amount
-            ], ['user_id' => $fid]);
-
-            $payment = [
-                'tracking_code' => $telegram_charge_id,
-                'amount' => $irt_amount,
-                'data' => json_encode(['ip' => 0]),
-            ];
-            sm_channel('channel_transaction', ['admin_ok_payment', 'starz', $first_name, $user, $payment, 0]);
-            sm_user(['starz_payment_ok', $total_amount, $irt_amount, $user]);
+    [$payer, $quoted_rate] = array_pad(explode(':', (string) $state['invoice_payload'], 2), 2, null);
+    $rate = $quoted_rate === null ? num_db(get_option('starz_rate', 0)) : parse_amount($quoted_rate);
+    $valid = $payer === (string) $fid && $rate !== null && $rate > 0;
+    if ($state['pre_checkout_status']) {
+        $params = ['pre_checkout_query_id' => $state['id'], 'ok' => $valid];
+        if (!$valid) {
+            $params['error_message'] = media_text('payment.stars_invalid_payload');
         }
-            return true;
+        $state['bot']->bot('answerPreCheckoutQuery', $params);
+        return true;
+    }
+    if (!$state['payment_status']) {
+        return false;
     }
 
+    $charge = $state['update']['message']['successful_payment']['telegram_payment_charge_id'] ?? '';
+    if (!$valid || $charge === '') {
         return true;
     }
 
-    return false;
+    $db = $state['db'];
+    $total = $state['total_amount'];
+    $amount = num_db(num_calc($total) * num_calc($rate));
+    $credit = db_named_lock('stars:' . $charge, 5, fn () => wallet_transaction(function () use ($db, $fid, $charge, $rate, $total, $amount) {
+        if ($db->has('transactions', ['tracking_code' => $charge, 'getway' => 'starz'])) {
+            return null;
+        }
+        $user = wallet_user_for_update($fid);
+        if (!$user) {
+            throw new RuntimeException(media_text('diagnostics.stars_wallet_missing'));
+        }
+        $db->insert('transactions', [
+            'status' => 1, 'user_id' => $fid, 'type' => 'payment', 'amount' => $amount,
+            'data[JSON]' => ['starz_rate' => $rate, 'starz_amount' => $total, 'amount' => $amount,
+                'credited' => $amount, 'old' => num_db($user['balance']), 'new' => num_db(num_calc($user['balance']) + num_calc($amount))],
+            'date' => time(), 's_date' => time(), 'tracking_code' => $charge, 'getway' => 'starz',
+        ]);
+        $db->update('users_information', ['balance[+]' => $amount, 'amount_paid[+]' => $amount], ['user_id' => $fid]);
+        return ['user' => $user, 'commission' => record_referral_commission($user, $amount, 'starz')];
+    }));
+    if ($credit) {
+        $name = $state['first_name'];
+        notify_referral_commission($credit['commission'], $name);
+        $payment = ['tracking_code' => $charge, 'amount' => $amount, 'data' => json_encode(['ip' => 0])];
+        sm_channel('channel_transaction', ['admin_ok_payment', 'starz', $name, $credit['user'], $payment, 0]);
+        sm_user(['starz_payment_ok', $total, $amount, $credit['user']]);
+    }
+    return true;
 };

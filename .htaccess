@@ -1,3 +1,18 @@
-<IfModule mime_module>
-  AddHandler application/x-httpd-ea-php81 .php .php8 .phtml
+Options -Indexes
+
+# files that must never be downloaded: logs, notes, data, backups, settings
+<FilesMatch "(?i)(\.(log|md|txt|json|sql|bak|old|ini|lock)|^config(-new)?\.php|^composer\.(json|lock))$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# source folders (include, bot_file, media, api, temp have their own .htaccess) and version control
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule (^|/)\.git - [F,L]
 </IfModule>

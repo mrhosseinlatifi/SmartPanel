@@ -1,12 +1,11 @@
 <?php
 
-define('AQAYEPARDAKHT_CREATE_URL', 'https://panel.aqayepardakht.ir/api/v2/create');    // Create payment token
-define('AQAYEPARDAKHT_VERIFY_URL', 'https://panel.aqayepardakht.ir/api/v2/verify');    // Verify payment
-define('AQAYEPARDAKHT_PAYMENT_URL', 'https://panel.aqayepardakht.ir/startpay/');       // Redirect to payment page
+define('AQAYEPARDAKHT_CREATE_URL', 'https://panel.aqayepardakht.ir/api/v2/create');
+define('AQAYEPARDAKHT_VERIFY_URL', 'https://panel.aqayepardakht.ir/api/v2/verify');
+define('AQAYEPARDAKHT_PAYMENT_URL', 'https://panel.aqayepardakht.ir/startpay/');
 
 $paymentEn = 'aqayepardakht';
-$paymentFa = 'آقای پرداخت';
-$base_url = 'https://' . $domin . '/payment/show.php?NOK&idbot=' . $idbot . '&msg=' . $media->text('error', $paymentEn);
+$base_url = payment_fail_url('error');
 
 if ($type === 'get') {
 
@@ -18,12 +17,12 @@ if ($type === 'get') {
                 "pin" => $result_payment['code'],
                 "invoice_id" => $code,
                 "amount" => $amount,
-                "callback" => 'https://' . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back',
+                "callback" => payment_url($domin, $paymentEn, $code, 'back'),
                 "description" => $media->text('desc_payment', [$fid, $name, $result_payment['name']]),
             ];
 
-            if ($user['payment_card'] > 0) {
-                $data_transaction['card_number'] = $user['payment_card'];
+            if ($selected_payment_card !== null) {
+                $data_transaction['card_number'] = $selected_payment_card;
             }
 
             if ($number) {
@@ -61,6 +60,8 @@ if ($type === 'get') {
             if ($payment['getway'] == $paymentEn) {
                 $trackid = $payment['tracking_code'];
                 redirect_payment(AQAYEPARDAKHT_PAYMENT_URL . $trackid);
+            } else {
+                redirect(payment_fail_url('gateway'));
             }
             break;
 
@@ -87,7 +88,7 @@ if ($type === 'get') {
         $response = is_array($result['response'] ?? null) ? $result['response'] : [];
         if (($response['status'] ?? null) === 'success') {
             $tracking_code = (string) $payment['tracking_code'];
-            $card = $_POST['cardnumber'] ?? 0;
+            $card = is_string($_POST['cardnumber'] ?? null) ? substr(preg_replace('/\D/', '', $_POST['cardnumber']), 0, 19) : '';
 
             if (markPaymentAsSuccessful($code, $tracking_code, $paymentEn)) {
                 $result_ok = true;
@@ -96,24 +97,33 @@ if ($type === 'get') {
     }
 }
 
-/**
- * Function to handle cURL requests
- */
 function sendCurlRequest($url, $data)
 {
     $data = json_encode($data);
     $ch = curl_init($url);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        "accept: application/json",
-        "content-type: application/json",
-        'Content-Length: ' . strlen($data),
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_HTTPHEADER => [
+            'Accept: application/json',
+            'Content-Type: application/json',
+            'Content-Length: ' . strlen($data),
+        ],
+        CURLOPT_POSTFIELDS => $data,
     ]);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
     $result = curl_exec($ch);
     $err = curl_error($ch);
+    $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    return ['response' => json_decode($result, true), 'error' => $err];
+    return [
+        'response' => is_string($result) ? json_decode($result, true) : null,
+        'error' => $err,
+        'http_code' => $http_code,
+    ];
 }

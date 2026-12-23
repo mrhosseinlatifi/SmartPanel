@@ -1,12 +1,11 @@
 <?php
 
-define('BITPAY_REQUEST_URL', 'https://bitpay.ir/payment/gateway-send');         // Request payment token
-define('BITPAY_VERIFY_URL', 'https://bitpay.ir/payment/gateway-result-second'); // Verify payment
-define('BITPAY_PAYMENT_URL', 'https://bitpay.ir/payment/gateway-NUMBER-get');   // Redirect to payment page
+define('BITPAY_REQUEST_URL', 'https://bitpay.ir/payment/gateway-send');
+define('BITPAY_VERIFY_URL', 'https://bitpay.ir/payment/gateway-result-second');
+define('BITPAY_PAYMENT_URL', 'https://bitpay.ir/payment/gateway-NUMBER-get');
 
 $paymentEn = 'bitpay';
-$paymentFa = 'بیت‌پی';
-$base_url = 'https://' . $domin . '/payment/show.php?NOK&idbot=' . $idbot;
+$base_url = payment_fail_url('error');
 
 if ($type === 'get') {
     switch ($step) {
@@ -16,17 +15,17 @@ if ($type === 'get') {
             $data_transaction = [
                 "api"         => $result_payment['code'],
                 "amount"      => $amount * 10,
-                "redirect"    => 'https://' . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back',
+                "redirect"    => payment_url($domin, $paymentEn, $code, 'back'),
                 "factorId"    => $code,
                 "name"        => $name,
-                "description" => $media->text(['desc_payment', $fid, $name, $result_payment['name']])
+                "description" => $media->text('desc_payment', [$fid, $name, $result_payment['name']])
             ];
 
             $result = sendCurlRequest($url, $data_transaction);
 
             if ($result['error']) {
                 sm_channel('channel_errors', ['error_getway_get', $paymentEn, $result['error']]);
-                redirect($base_url . '&msg=' . $media->text('error', $paymentEn));
+                redirect(payment_fail_url('error'));
             } else {
                 if (is_numeric($result['response']) && $result['response'] > 0) {
                     $tracking_code = $result['response'];
@@ -45,7 +44,7 @@ if ($type === 'get') {
                     exit;
                 } else {
                     sm_channel('channel_errors', ['error_getway_get', $paymentEn, json_encode($result['response'])]);
-                    redirect($base_url . '&msg=' . $media->text('error', $paymentEn));
+                    redirect(payment_fail_url('error'));
                 }
             }
             break;
@@ -56,7 +55,7 @@ if ($type === 'get') {
                 redirect_payment($url);
                 exit;
             } else {
-                redirect($base_url . '&msg=' . $media->text('error_getway', $paymentEn));
+                redirect(payment_fail_url('gateway'));
             }
             break;
 
@@ -68,7 +67,7 @@ if ($type === 'get') {
     $callbackId = $_REQUEST['id_get'] ?? '';
     $callbackTransaction = $_REQUEST['trans_id'] ?? '';
     if (!is_scalar($callbackId) || !is_scalar($callbackTransaction) || $payment['tracking_code'] !== (string) $callbackId) {
-        redirect($base_url . '&msg=' . $media->text('error_tracking'));
+        redirect(payment_fail_url('tracking'));
     }
 
     $data_transaction = [
@@ -82,63 +81,79 @@ if ($type === 'get') {
 
     if ($result['error']) {
         sm_channel('channel_errors', ['error_getway_get', $paymentEn, $result['error']]);
-        redirect($base_url . '&msg=' . $media->text('error', $paymentEn));
+        redirect(payment_fail_url('error'));
     }
 
     $response = $result['response'];
 
     if (!isset($response->status) || $response->status != 1) {
         $db->update('transactions', ['status' => 0], ['id' => $code, 'type' => 'payment', 'status' => 3]);
-        $bot->sm($fid, $media->text(['error_payment']));
-        redirect($base_url);
+        $bot->sm($fid, $media->text('error_payment'));
+        redirect(payment_fail_url('canceled'));
     }
 
     if (isset($response->amount) && (float) $response->amount != ($amount * 10)) {
         sm_channel('channel_errors', ['error_getway_get', $paymentEn, 'amount mismatch: expected ' . ($amount * 10) . ' got ' . $response->amount]);
         $db->update('transactions', ['status' => 0], ['id' => $code, 'type' => 'payment', 'status' => 3]);
-        redirect($base_url . '&msg=' . $media->text('error', $paymentEn));
+        redirect(payment_fail_url('amount'));
         exit;
     }
 
     $tracking_code = (string) $callbackTransaction;
     $card = $response->cardNum ?? 0;
 
-    if ($user['payment_card']) {
-        if (
-            substr($card, 0, 6) !== substr($user['payment_card'], 0, 6) ||
-            substr($card, -4) !== substr($user['payment_card'], -4)
-        ) {
+    $cards = user_payment_cards($user);
+    if ($cards) {
+        $full_card = normalize_payment_card($card);
+        $matches = $full_card !== null && in_array($full_card, $cards, true);
+        if ($full_card === null && preg_match('/^([0-9]{6})[^0-9]+([0-9]{4})$/D', (string) $card, $parts)) {
+            foreach ($cards as $allowed_card) {
+                if (substr($allowed_card, 0, 6) === $parts[1] && substr($allowed_card, -4) === $parts[2]) {
+                    $matches = true;
+                    break;
+                }
+            }
+        }
+        if (!$matches) {
             $db->update('transactions', ['status' => 0], ['id' => $code, 'status' => 3]);
-            $bot->sm($fid, $media->text(['not_pay_payment_card']));
-            redirect($base_url);
+            $bot->sm($fid, $media->text('not_pay_payment_card'));
+            redirect(payment_fail_url('card'));
             exit;
         }
     }
 
     if (markPaymentAsSuccessful($code, $tracking_code, $paymentEn)) {
         $result_ok = true;
+    } elseif (!empty($payment_credit_result['pending'])) {
+        $result_ipn = true;
     } else {
-        redirect($base_url . '&msg=' . $media->text('duplicate_payment'));
+        redirect(payment_fail_url('duplicate'));
     }
 }
 
 
-/**
- * ارسال درخواست با cURL (مشترک بین درگاه‌ها)
- */
 function sendCurlRequest($url, $data)
 {
     $ch = curl_init($url);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, is_array($data) ? http_build_query($data) : $data);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        CURLOPT_POSTFIELDS => is_array($data) ? http_build_query($data) : $data,
+    ]);
     $result = curl_exec($ch);
     $err = curl_error($ch);
+    $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
     return [
         'response' => is_string($result) ? json_decode($result) : null,
         'error' => $err,
+        'http_code' => $http_code,
     ];
 }

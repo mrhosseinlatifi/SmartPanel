@@ -5,8 +5,7 @@ define('HELEKET_PAYMENT_URL', 'https://pay.heleket.hk/pay/');
 
 
 $paymentEn = 'heleket';
-$paymentFa = 'هلکت';
-$base_url = 'https://' . $domin . '/payment/show.php?NOK&idbot=' . $idbot;
+$base_url = payment_fail_url('error');
 
 if ($type === 'get') {
     switch ($step) {
@@ -19,25 +18,25 @@ if ($type === 'get') {
             define('HELEKET_IPN', $ipn);
             define('HELEKET_API_KEY', $key);
 
-            $dollar_price = get_option('usd_rate', 1);
-            $dollar_price = (is_numeric($dollar_price) && $dollar_price > 0) ? $dollar_price : 1;
-            $amount_usd = $amount / $dollar_price;
-            $amount_usd = (string) round_up($amount_usd, '-0.01');
+            $amount_usd = toman_to_usd($amount);
+            if ($amount_usd === null) {
+                sm_channel('channel_errors', ['error_getway_get', $paymentEn, 'Invalid payment amount']);
+                redirect($base_url);
+            }
 
 
             $data_transaction = [
                 'amount' => $amount_usd,
                 'currency' => 'USD',
                 'order_id' => $code,
-                'url_callback' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=ipn',
-                'url_return' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=check',
+                'url_callback' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'ipn']),
+                'url_return' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'check']),
             ];
 
             $result = sendCurlRequest(HELEKET_CREATE_URL, $data_transaction);
 
             if ($result['error']) {
                 sm_channel('channel_errors', ['curl_payment_error', $paymentEn, $result['error']]);
-                $base_url .= '&msg=' . $media->text('error', $paymentEn);
                 redirect($base_url);
             } else {
                 $response = is_array($result['response'] ?? null) ? $result['response'] : [];
@@ -62,7 +61,6 @@ if ($type === 'get') {
                 } else {
                     $msg = $response['message'] ?? $response['error'] ?? 'Unknown error';
                     sm_channel('channel_errors', ['error_getway_get', $paymentEn, $msg]);
-                    $base_url .= '&msg=' . $media->text('error', $paymentEn);
                     redirect($base_url);
                 }
             }
@@ -74,7 +72,7 @@ if ($type === 'get') {
                 $payment_url = HELEKET_PAYMENT_URL . $trackid;
                 redirect_payment($payment_url);
             } else {
-                $base_url .= '&msg=' . $media->text('error_getway', $paymentEn);
+                $base_url = payment_fail_url('gateway');
                 redirect($base_url);
             }
             break;
@@ -179,17 +177,13 @@ if ($type === 'get') {
 function sendCurlRequest($url, $data = [], $method = 'POST')
 {
     $body = json_encode($data, JSON_UNESCAPED_UNICODE);
-
     $headers = [
         'Accept: application/json',
-        'Content-Type: application/json;charset=UTF-8',
-        'Content-Length: ' . strlen($body),
         'merchant: ' . HELEKET_API_KEY,
-        'sign: ' . md5(base64_encode($body) . HELEKET_IPN)
+        'sign: ' . md5(base64_encode($body) . HELEKET_IPN),
     ];
 
     $ch = curl_init();
-
     if ($method === 'GET') {
         curl_setopt($ch, CURLOPT_HTTPGET, true);
         if (!empty($data) && is_array($data)) {
@@ -198,26 +192,33 @@ function sendCurlRequest($url, $data = [], $method = 'POST')
     } else {
         curl_setopt($ch, CURLOPT_POST, true);
         if (!empty($data)) {
+            $headers[] = 'Content-Type: application/json;charset=UTF-8';
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         }
     }
 
-    curl_setopt($ch, CURLOPT_URL, $url);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-
+    curl_setopt_array($ch, [
+        CURLOPT_URL => $url,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_HTTPHEADER => $headers,
+    ]);
     $result = curl_exec($ch);
     $err = curl_error($ch);
-    $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    $response = json_decode($result, true);
-
     if ($http_code >= 400) {
-        $err = $err ?: "HTTP Error: $http_code";
+        $err = $err ?: 'HTTP Error: ' . $http_code;
     }
 
-    return ['response' => $response, 'error' => $err, 'http_code' => $http_code];
+    return [
+        'response' => is_string($result) ? json_decode($result, true) : null,
+        'error' => $err,
+        'http_code' => $http_code,
+    ];
 }

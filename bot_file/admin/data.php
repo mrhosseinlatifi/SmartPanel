@@ -3,34 +3,102 @@ function admin_data_step()
 {
     extract($GLOBALS);
     switch ($data) {
-        case text_starts_with($data, 'adminaccess_'):
-            if (in_array($fid, admins)) {
-                $str = str_replace('adminaccess_', '', $data);
-                $ex = explode('-', $str);
-                $main = $ex[0];
-                $type = $ex[1];
-                $id = $ex[2];
-                $user_status = json_decode($db->get('admins', 'access', ['user_id' => $id]), 1);
-                if ($user_status[$main][$type]) {
-                    $user_status[$main][$type] = 0;
-                    $db->update('admins', ['access[JSON]' => $user_status], ['user_id' => $id]);
-                    alert_admin(['offline_status']);
-                } else {
-                    $user_status[$main][$type] = 1;
-                    $db->update('admins', ['access[JSON]' => $user_status], ['user_id' => $id]);
-                    alert_admin(['online_status']);
+        case text_starts_with($data, 'ordercodescope_'):
+            check_allow('payments');
+            $draft = json_decode($admin['data'] ?? '', true) ?: [];
+            if ($astep !== 'cr_order' || ($draft['field'] ?? '') !== 'scope_item'
+                || !preg_match('/^ordercodescope_(page|pick)_(product|category)_(\d+)$/D', $data, $choice)
+                || ($draft['scope']['type'] ?? '') !== $choice[2]) {
+                alert_admin(['none']);
+                break;
+            }
+
+            [, $action, $type, $value] = $choice;
+            $id = (int) $value;
+            if ($action === 'page') {
+                edk_admin(['order_code_targets', order_code_targets($type, $id)]);
+            } else {
+                $target = $db->get(order_code_target_table($type), ['id'], ['id' => $id]);
+                if (!$target) {
+                    alert_admin(['order_code_target_missing'], true);
+                    edk_admin(['order_code_targets', order_code_targets($type)]);
+                    break;
                 }
 
-                edk_admin(['show_access_admin', $user_status, $id]);
-            } else {
-                alert_admin(['not_access']);
+                $draft['scope'] = ['type' => $type, 'id' => (int) $target['id']];
+                $draft['field'] = 'mode';
+                admin_data(['data[JSON]' => $draft]);
+                $bot->delete_msg($cid, $message_id);
+                sm_admin(['cr_order', 'mode'], ['order_code_step', 'mode']);
             }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'adminaccess_'):
+            if (!in_array($fid, admins)
+                || !preg_match('/^adminaccess_(main|sub|notifications)-([a-z_]+)-(\d+)$/D', $data, $match)
+                || $match[3] == $fid || $match[3] == admins[0]) {
+                alert_admin(['not_access']);
+                break;
+            }
+            [, $section, $setting, $id] = $match;
+            $id = (int) $id;
+            if ($section === 'notifications' && in_array($id, admins)) {
+                alert_admin(['not_access']);
+                break;
+            }
+            $user_status = db_named_lock('admin_access_' . $id, 1, function () use ($db, $section, $setting, $id) {
+                $current = json_decode((string) $db->get('admins', 'access', ['user_id' => $id]), true);
+                $is_notification = isset(admin_self_defaults()[$setting]);
+                $valid = $section === 'notifications' ? $is_notification : !$is_notification && isset($current[$section][$setting]);
+                if (!$current || !$valid) {
+                    return [];
+                }
+
+                $current[$section][$setting] = empty($current[$section][$setting]) ? 1 : 0;
+                $saved = $db->update('admins', ['access[JSON]' => $current], ['user_id' => $id]);
+                return $saved && $saved->rowCount() === 1 ? $current : [];
+            });
+            if (!$user_status) {
+                alert_admin([$user_status === null ? 'admin_access_busy' : 'not_access']);
+                break;
+            }
+            alert_admin([$user_status[$section][$setting] ? 'online_status' : 'offline_status']);
+            edk_admin(['show_access_admin', $user_status, $id]);
+            break;
+        case text_starts_with($data, 'adminself_'):
+            $setting = substr($data, strlen('adminself_'));
+            $current = db_named_lock('admin_access_' . (int) $fid, 1, function () use ($db, $fid, $setting) {
+                $current = json_decode((string) $db->get('admins', 'access', ['user_id' => $fid]), true);
+                $notifications = admin_allowed_notifications($current, $fid);
+                if (!$current || !isset($notifications[$setting])) {
+                    return [];
+                }
+
+                $current['self'][$setting] = $notifications[$setting] ? 0 : 1;
+                unset($current['sub'][$setting]);
+                $saved = $db->update('admins', ['access[JSON]' => $current], ['user_id' => $fid]);
+                return $saved && $saved->rowCount() === 1 ? $current : [];
+            });
+            if (!$current) {
+                alert_admin([$current === null ? 'admin_access_busy' : 'not_access']);
+                break;
+            }
+            alert_admin([$current['self'][$setting] ? 'online_status' : 'offline_status']);
+            edk_admin(['self_settings', admin_allowed_notifications($current, $fid)]);
             break;
         case text_starts_with($data, 'adminupacces_'):
-            $str = str_replace('adminupacces_', '', $data);
-            $user_status = json_decode($db->get('admins', 'access', ['user_id' => $str]), 1);
+            $id = substr($data, strlen('adminupacces_'));
+            if (!in_array($fid, admins) || !ctype_digit($id) || $id == $fid || $id == admins[0]) {
+                alert_admin(['not_access']);
+                break;
+            }
+            $user_status = json_decode((string) $db->get('admins', 'access', ['user_id' => $id]), true);
+            if (!$user_status) {
+                alert_admin(['hasn_admin']);
+                break;
+            }
 
-            edk_admin(['show_access_admin', $user_status, $str]);
+            edk_admin(['show_access_admin', $user_status, $id]);
             alert_admin(['update_status']);
             break;
         case text_starts_with($data, 'adminapi_up_'):
@@ -114,9 +182,9 @@ function admin_data_step()
                         $admin_data['id'] = $id;
                         admin_data(['step' => 'edit_info', 'data[JSON]' => $admin_data]);
 
-                        sm_admin(['edit_product_info', $result, false], ['update_info', 'product', $result['id'], $result['is_usd'] ?? 0]);
+                        sm_admin(['edit_product_info', $result, false], ['update_info', 'product', $result['id'], $result['is_usd'] ?? 0, $result['is_pin'] ?? 0]);
 
-                        sm_admin(['edit_products_panel'], ['edit_products_panel', 'product']);
+                        sm_admin(['edit_products_panel'], ['edit_products_panel', 'product', $result['api']]);
 
                         break;
                 }
@@ -141,67 +209,216 @@ function admin_data_step()
                     break;
                 case 'product':
                     $result = $db->get('products', '*', ['id' => $id]);
-                    edt_admin(['edit_product_info', $result, true], ['update_info', 'product', $result['id'], $result['is_usd'] ?? 0]);
+                    edt_admin(['edit_product_info', $result, true], ['update_info', 'product', $result['id'], $result['is_usd'] ?? 0, $result['is_pin'] ?? 0]);
                     break;
             }
             alert_admin(['none']);
             break;
         case text_starts_with($data, 'adminpro_usd_toggle_'):
+            check_allow('products');
             $prod_id = str_replace('adminpro_usd_toggle_', '', $data);
             $result  = $db->get('products', '*', ['id' => $prod_id]);
             if ($result) {
                 $new_usd = $result['is_usd'] ? 0 : 1;
                 $db->update('products', ['is_usd' => $new_usd], ['id' => $prod_id]);
-                edt_admin(['edit_product_info', array_merge($result, ['is_usd' => $new_usd]), true], ['update_info', 'product', $prod_id, $new_usd]);
+                edt_admin(['edit_product_info', array_merge($result, ['is_usd' => $new_usd]), true], ['update_info', 'product', $prod_id, $new_usd, $result['is_pin'] ?? 0]);
+            }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'adminpro_pin_toggle_'):
+            $prod_id = str_replace('adminpro_pin_toggle_', '', $data);
+            $result  = $db->get('products', '*', ['id' => $prod_id]);
+            if ($result) {
+                $new_pin = empty($result['is_pin']) ? 1 : 0;
+                $db->update('products', ['is_pin' => $new_pin], ['id' => $prod_id]);
+                edt_admin(['edit_product_info', array_merge($result, ['is_pin' => $new_pin]), true], ['update_info', 'product', $prod_id, $result['is_usd'] ?? 0, $new_pin]);
             }
             alert_admin(['none']);
             break;
 
         case text_starts_with($data, 'update_api_info_'):
+            check_allow('products');
             $str = str_replace('update_api_info_', '', $data);
-            if ($admin['step'] == 'update_api_2') {
+            if ($admin['step'] === 'update_api_2' && in_array($str, ['1', '2', '3', '4', '5', '6', '7'], true)) {
                 edt_admin(['update_api_info_' . $str], ['update_api_info_confirm', $str]);
             }
             alert_admin(['none']);
             break;
 
-        case 'update_api_back_types':
+        case 'autoup_menu':
+        case 'autoup_back':
+            check_allow('products');
             if ($admin['step'] === 'update_api_2') {
-                edt_admin(['update_api_2'], ['update_api_type_0']);
+                $admin_data = json_decode($admin['data'], true);
+                admin_data(['step' => 'update_api_2', 'data[JSON]' => ['api_id' => $admin_data['api_id']]]);
+                auto_update_panel((int) $admin_data['api_id']);
+            }
+            alert_admin(['none']);
+            break;
+        case 'autoup_new':
+            check_allow('products');
+            if ($admin['step'] == 'update_api_2') {
+                $admin_data = json_decode($admin['data'], true);
+                $api_id = (int) $admin_data['api_id'];
+                if (auto_update_get($api_id)) {
+                    auto_update_panel($api_id);
+                } else {
+                    $p_s = auto_update_default_settings();
+                    admin_data(['step' => 'update_api_4', 'data[JSON]' => ['api_id' => $api_id, 'update_type' => 6, 'p_s' => $p_s, 'auto' => 1, 'auto_edit' => 0]]);
+                    admin_update_api_settings(['api_id' => $api_id, 'update_type' => 6, 'p_s' => $p_s, 'auto' => 1]);
+                }
+            }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'autoup_set_'):
+            check_allow('products');
+            $rule = $db->get('auto_updates', '*', ['id' => (int) str_replace('autoup_set_', '', $data)]);
+            if ($rule && $admin['step'] == 'update_api_2') {
+                $current = auto_update_get((int) $rule['api_id']);
+                admin_data(['step' => 'update_api_4', 'data[JSON]' => ['api_id' => (int) $rule['api_id'], 'update_type' => 6, 'p_s' => $current['settings'], 'auto' => 1, 'auto_edit' => (int) $rule['id']]]);
+                admin_update_api_settings(['api_id' => $rule['api_id'], 'update_type' => 6, 'p_s' => $current['settings'], 'auto' => 1]);
+            }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'autoup_ivedit_'):
+            check_allow('products');
+            $rule = $db->get('auto_updates', '*', ['id' => (int) str_replace('autoup_ivedit_', '', $data)]);
+            if ($rule && $admin['step'] == 'update_api_2') {
+                admin_data(['step' => 'update_api_auto_interval', 'data[JSON]' => ['api_id' => (int) $rule['api_id'], 'auto' => 1, 'auto_edit' => (int) $rule['id']]]);
+                edt_admin(['auto_update_interval'], ['auto_update_interval_kb']);
+            }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'autoup_iv_'):
+            check_allow('products');
+            $val = str_replace('autoup_iv_', '', $data);
+            $admin_data = json_decode($admin['data'], true);
+            if ($admin['step'] === 'update_api_auto_interval' && !empty($admin_data['auto'])) {
+                if ($val === 'custom') {
+                    $r = sm_admin(['auto_update_custom_iv'], ['update_api_input_back'])['result']['message_id'];
+                    $admin_data['msgid1'] = $message_id;
+                    $admin_data['msgid2'] = $r;
+                    admin_data(['step' => 'autoup_custom_iv', 'data[JSON]' => $admin_data]);
+                } elseif (ctype_digit($val)) {
+                    auto_update_save_interval((int) $val);
+                }
+            }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'autoup_toggle_'):
+            check_allow('products');
+            $rule = $db->get('auto_updates', '*', ['id' => (int) str_replace('autoup_toggle_', '', $data)]);
+            if ($rule) {
+                $on = $rule['status'] ? 0 : 1;
+                # switched on again: the first run comes after one interval
+                $db->update('auto_updates', $on ? ['status' => 1, 'last_run' => time(), 'fails' => 0] : ['status' => 0], ['id' => $rule['id']]);
+                auto_update_panel((int) $rule['api_id']);
+                alert_admin([$on ? 'online_status' : 'offline_status']);
+            } else {
+                alert_admin(['none']);
+            }
+            break;
+        case text_starts_with($data, 'autoup_rep_'):
+            check_allow('products');
+            $rule = $db->get('auto_updates', '*', ['id' => (int) str_replace('autoup_rep_', '', $data)]);
+            if ($rule) {
+                $current = auto_update_get((int) $rule['api_id']);
+                $current['settings']['report_empty'] = $current['settings']['report_empty'] ? 0 : 1;
+                $db->update('auto_updates', ['settings[JSON]' => $current['settings']], ['id' => $rule['id']]);
+                auto_update_panel((int) $rule['api_id']);
+                alert_admin([$current['settings']['report_empty'] ? 'online_status' : 'offline_status']);
+            } else {
+                alert_admin(['none']);
+            }
+            break;
+        case text_starts_with($data, 'autoup_run_'):
+            check_allow('products');
+            $rule = $db->get('auto_updates', '*', ['id' => (int) str_replace('autoup_run_', '', $data)]);
+            if ($rule) {
+                edt_admin(['update_api_wait']);
+                $result = run_auto_update(auto_update_get((int) $rule['api_id']), false);
+                auto_update_panel((int) $rule['api_id']);
+                if (!empty($result['report_key'])) {
+                    sm_admin(['update_report_link', 'https://' . $domin . '/update_report.php?k=' . $result['report_key'], 'update']);
+                }
+            }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'autoup_del_'):
+            check_allow('products');
+            $rule = $db->get('auto_updates', '*', ['id' => (int) str_replace('autoup_del_', '', $data)]);
+            if ($rule) {
+                edt_admin(['auto_update_delete_confirm'], ['auto_update_delete_kb', (int) $rule['id']]);
+            }
+            alert_admin(['none']);
+            break;
+        case text_starts_with($data, 'autoup_delok_'):
+            check_allow('products');
+            $rule = $db->get('auto_updates', '*', ['id' => (int) str_replace('autoup_delok_', '', $data)]);
+            if ($rule) {
+                $api_id = (int) $rule['api_id'];
+                $currency = supplier_price_currency($api_id);
+                if ($currency !== null) {
+                    save_supplier_price_currency($api_id, $currency, true);
+                }
+                $db->delete('auto_updates', ['id' => $rule['id']]);
+                auto_update_panel($api_id);
+                alert_admin(['auto_update_deleted']);
+            } else {
+                alert_admin(['none']);
+            }
+            break;
+
+        case text_starts_with($data, 'update_api_back_'):
+            check_allow('products');
+            admin_update_api_back(substr($data, strlen('update_api_back_')), $admin);
+            alert_admin(['none']);
+            break;
+        case 'update_api_cancel_input':
+            check_allow('products');
+            $draft = json_decode($admin['data'] ?? '', true) ?: [];
+            if ((int) ($draft['msgid2'] ?? 0) === (int) $message_id) {
+                admin_update_api_cancel_input($admin['step'], $draft);
             }
             alert_admin(['none']);
             break;
         case text_starts_with($data, 'update_api_type_'):
+            check_allow('products');
             $str = str_replace('update_api_type_', '', $data);
-            if ($admin['step'] == 'update_api_2') {
-                edt_admin(['update_api_wait']);
+            if ($admin['step'] === 'update_api_2' && in_array($str, ['1', '2', '3', '4', '5', '6', '7'], true)) {
                 $admin_data = json_decode($admin['data'], true);
                 $result_api = $db->get('apis', '*', ['id' => $admin_data['api_id']]);
+                if (!$result_api) {
+                    alert_admin(['not_found_api'], true);
+                    break;
+                }
+                if ($str !== '6') {
+                    $services = $api->services($result_api);
+                    if (empty($services['result']) || !is_array($services['data'] ?? null)) {
+                        alert_admin(['update_api_import_services_failed'], true);
+                        break;
+                    }
+                }
                 switch ($str) {
                     case '1':
-                        $services = $api->services($result_api);
                         $list = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
 
-                            if (!in_array($row['category'], $list)) {
+                            if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
                                 $count += 1;
                                 $list[] = $row['category'];
                             }
                         }
-                        $admin_data['update_type'] = 1;
-                        admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_type_1', $count]);
+                        $counts = [$count];
                         break;
                     case '2':
-                        $services = $api->services($result_api);
                         $list = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
-                            if (!in_array($row['category'], $list)) {
-                                $name_category = mb_substr(removeWhiteSpace($row['category']), 0, 130);
-                                $text_en = js($name_category);
-                                if ($db->has('categories', ['name' => $text_en])) {
+                            if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
+                                $name_category = catalog_name($row['category'], 130);
+                                if (catalog_by_name('categories', $name_category, [], 'id')) {
                                     $count += 1;
                                     $list[] = $row['category'];
                                 }
@@ -209,55 +426,46 @@ function admin_data_step()
                         }
                         $count2 = 0;
                         foreach ($services['data'] as $row) {
-                            if (in_array($row['category'], $list)) {
+                            if (in_array($row['category'], $list, true)) {
                                 $count2 += 1;
                             }
                         }
 
-                        $admin_data['update_type'] = 2;
-                        admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_type_2', $count, $count2]);
+                        $counts = [$count, $count2];
                         break;
                     case '3':
-                        $services = $api->services($result_api);
                         $list = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
 
-                            if (!in_array($row['category'], $list)) {
+                            if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
                                 $count += 1;
                                 $list[] = $row['category'];
                             }
                         }
 
-                        $admin_data['update_type'] = 3;
-                        admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_type_3', $count]);
+                        $counts = [$count];
                         break;
                     case '4':
-                        $services = $api->services($result_api);
                         $list = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
 
-                            if (!in_array($row['name'], $list)) {
+                            if ($row['name'] !== '' && !in_array($row['name'], $list, true)) {
                                 $count += 1;
                                 $list[] = $row['name'];
                             }
                         }
 
-                        $admin_data['update_type'] = 4;
-                        admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_type_4', $count]);
+                        $counts = [$count];
                         break;
                     case '5':
-                        $services = $api->services($result_api);
                         $list = [];
                         $list2 = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
 
-                            if (!in_array($row['category'], $list)) {
+                            if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
                                 $count += 1;
                                 $list[] = $row['category'];
                             }
@@ -265,58 +473,60 @@ function admin_data_step()
 
                         $count2 = 0;
                         foreach ($services['data'] as $row) {
-                            if (!in_array($row['name'], $list2)) {
+                            if ($row['name'] !== '' && !in_array($row['name'], $list2, true)) {
                                 $count2 += 1;
                                 $list2[] = $row['name'];
                             }
                         }
 
-                        $admin_data['update_type'] = 5;
-                        admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_type_5', $count, $count2]);
+                        $counts = [$count, $count2];
                         break;
                     case '7':
-                        $services = $api->services($result_api);
                         $list = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
-                            if (!in_array($row['category'], $list)) {
+                            if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
                                 $count += 1;
                                 $list[] = $row['category'];
                             }
                         }
-                        $admin_data['update_type'] = 7;
-                        admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_type_7', $count]);
+                        $counts = [$count];
                         break;
                     case '6':
                         $count = $db->count('products', ['api' => $result_api['name']]);
-                        $admin_data['update_type'] = 6;
-                        admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_type_6', $count]);
-
-                        break;
-                    default:
-                        # code...
+                        $counts = [$count];
                         break;
                 }
+                $admin_data = ['api_id' => $admin_data['api_id'], 'update_type' => (int) $str, 'counts' => $counts];
+                admin_data(['step' => 'update_api_3', 'data[JSON]' => $admin_data]);
+                edt_admin(['update_api_2'], ['update_api_type_' . $str, ...$counts]);
             }
             alert_admin(['none']);
             break;
         case text_starts_with($data, 'update_api_ok_'):
+            check_allow('products');
             $str = str_replace('update_api_ok_', '', $data);
-            if ($admin['step'] == 'update_api_3') {
-                edt_admin(['update_api_wait']);
-                $admin_data = json_decode($admin['data'], true);
+            $admin_data = json_decode($admin['data'], true);
+            if ($admin['step'] === 'update_api_3' && $str === (string) ($admin_data['update_type'] ?? '')) {
                 $result_api = $db->get('apis', '*', ['id' => $admin_data['api_id']]);
+                if (!$result_api) {
+                    alert_admin(['not_found_api'], true);
+                    break;
+                }
+                if ($str === '1' || $str === '3') {
+                    $services = $api->services($result_api);
+                    if (empty($services['result']) || !is_array($services['data'] ?? null)) {
+                        alert_admin(['update_api_import_services_failed'], true);
+                        break;
+                    }
+                }
                 switch ($str) {
                     case '1':
-                        $services = $api->services($result_api);
 
                         $list = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
-                            if (!in_array($row['category'], $list)) {
+                            if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
                                 $count += 1;
                                 $list[] = $row['category'];
                             }
@@ -325,9 +535,9 @@ function admin_data_step()
 
                         foreach ($list as $service) {
 
-                            $name_category = mb_substr(removeWhiteSpace($service), 0, 130);
+                            $name_category = catalog_name($service, 130);
                             $text_en = js($name_category);
-                            if (!$db->has('categories', ['name' => $text_en, 'category_id' => null])) {
+                            if ($name_category !== '' && !catalog_by_name('categories', $name_category, ['category_id' => null], 'id')) {
 
                                 $ordering = (int) $db->max('categories', 'ordering', ['category_id' => null]);
                                 $ordering += 1;
@@ -343,23 +553,19 @@ function admin_data_step()
                                 }
                             }
                         }
-                        admin_step('products');
-                        sm_admin(['update_api_ok', 1, $add_count], ['products_panel']);
+                        admin_update_api_finish((int) $admin_data['api_id'], ['update_api_ok', 1, $add_count]);
                         break;
                     case '2':
-                        $p_s = ['up' => 0, 'round' => 0, 'convert' => 0, 'next' => 0];
-                        $admin_data['p_s'] = $p_s;
+                        $admin_data['p_s'] ??= ['up' => 0, 'round' => 0, 'next' => 0];
                         admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_product_settings', 1, $p_s]);
+                        admin_update_api_settings($admin_data);
                         break;
                     case '3':
-                        $services = $api->services($result_api);
-
                         $list = [];
                         $categories = [];
                         $count = 0;
                         foreach ($services['data'] as $row) {
-                            if (!in_array($row['category'], $list)) {
+                            if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
                                 $count += 1;
                                 $list[] = $row['category'];
                             }
@@ -368,14 +574,14 @@ function admin_data_step()
                         $i = 0;
                         foreach ($list as $service) {
 
-                            $name_category = mb_substr(removeWhiteSpace($service), 0, 130);
-                            $text_en = js($name_category);
-                            if (!$db->has('categories', ['name' => $text_en])) {
+                            $name_category = catalog_name($service, 130);
+                            if ($name_category !== '' && !catalog_by_name('categories', $name_category, [], 'id')) {
                                 $categories[$i] = $name_category;
                                 $i += 1;
                             }
                         }
 
+                        $admin_data['page_number'] = 1;
                         file_put_contents(ROOTPATH . '/temp/' . $fid . '.json', json_encode($categories));
                         admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
                         edt_admin(['update_api_2'], ['update_api_select_product', $categories, 'category', 1]);
@@ -383,44 +589,51 @@ function admin_data_step()
                     case '4':
                         if ($db->has('categories', ['id[>]' => 0])) {
 
-                            $p_s = ['up' => 0, 'round' => 0, 'convert' => 0, 'next' => 0];
-                            $admin_data['p_s'] = $p_s;
+                            $admin_data['p_s'] ??= ['up' => 0, 'round' => 0, 'next' => 0];
                             admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
-                            edt_admin(['update_api_2'], ['update_api_product_settings', 4, $p_s]);
+                            admin_update_api_settings($admin_data);
                         } else {
-                            admin_step('products');
                             sm_admin(['error_add_products_auto_1']);
                         }
                         break;
                     case '5':
-                        $p_s = ['up' => 0, 'round' => 0, 'convert' => 0, 'next' => 0];
-                        $admin_data['p_s'] = $p_s;
-                        admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_product_settings', 5, $p_s]);
-                        break;
                     case '7':
-                        $p_s = ['up' => 0, 'round' => 0, 'convert' => 0, 'next' => 0];
-                        $admin_data['p_s'] = $p_s;
+                        $admin_data['p_s'] ??= ['up' => 0, 'round' => 0, 'next' => 0];
                         admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_product_settings', 7, $p_s]);
+                        admin_update_api_settings($admin_data);
                         break;
                     case '6':
-                        $p_s = ['name' => 0, 'price' => 1, 'price_type' => 1, 'min' => 1, 'info' => 0, 'up' => 0, 'round' => 0, 'next' => 0, 'convert' => 0];
-                        $admin_data['p_s'] = $p_s;
+                        $admin_data['p_s'] ??= auto_update_default_settings();
                         admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2_type6'], ['update_api_product_settings', 6, $p_s]);
+                        admin_update_api_settings($admin_data);
                         break;
                     default:
-                        # code...
                         break;
                 }
             }
             alert_admin(['none']);
             break;
         case text_starts_with($data, 'update_api_add_'):
-            $str = str_replace('update_api_add_', '', $data);
-            if ($admin['step'] == 'update_api_4') {
-                $admin_data = json_decode($admin['data'], true);
+            check_allow('products');
+            $str = substr($data, strlen('update_api_add_'));
+            $draft = json_decode($admin['data'] ?? '', true) ?: [];
+            $legacy_import_list = $admin['step'] === 'update_api_4' && (int) ($draft['update_type'] ?? 0) === 7
+                && isset($draft['page_number']) && empty($draft['import_list_ready']);
+            if (in_array($admin['step'], ['update_api_category_list', 'update_api_category_destination'], true) || $legacy_import_list) {
+                $handled = db_named_lock('api_category_import_admin_' . $fid, 0, function () use ($str, $fid) {
+                    admin_api_category_import($str, get_admin($fid));
+                    return true;
+                });
+                if ($handled === null) {
+                    alert_admin(['update_api_import_busy'], true);
+                }
+                break;
+            }
+            $type_id = (int) ($draft['update_type'] ?? 0);
+            $legacy_product_list = $type_id === 4 && isset($draft['page_number']) && empty($draft['product_list_started']);
+            if ($admin['step'] === 'update_api_product_list'
+                || ($admin['step'] === 'update_api_4' && ($type_id === 3 || $legacy_product_list))) {
+                $admin_data = $draft;
                 $result_api = $db->get('apis', '*', ['id' => $admin_data['api_id']]);
 
                 $explode = explode('_', $str);
@@ -429,134 +642,9 @@ function admin_data_step()
                 switch ($type) {
                     case 'category':
                         $data_file = json_decode(file_get_contents(ROOTPATH . '/temp/' . $fid . '.json'), true);
-                        $name_category = mb_substr(removeWhiteSpace($data_file[$id]), 0, 130);
-                        $text_en = js($name_category);
+                        $name_category = catalog_name($data_file[$id] ?? '', 130);
 
-                        if (isset($admin_data['update_type']) && $admin_data['update_type'] == 7) {
-                            $page_number = isset($admin_data['page_number']) ? max(1, (int) $admin_data['page_number']) : 1;
-                            $category_exists = $db->has('categories', ['name' => $text_en, 'category_id' => null]);
-                            $category_id = $db->get('categories', 'id', ['name' => $text_en, 'category_id' => null]);
-                            if (!$category_exists) {
-                                $ordering = (int) $db->max('categories', 'ordering', ['category_id' => null]);
-                                $ordering += 1;
-                                $db->insert('categories', [
-                                    'name' => $text_en,
-                                    'category_id' => null,
-                                    'status' => 1,
-                                    'ordering' => $ordering,
-                                ]);
-                                $category_id = $db->id();
-                            }
-
-                            if ($category_id) {
-                                $services = $api->services($result_api);
-                                $usd_rate = $settings['usd_rate'];
-                                $add_count = 0;
-                                $added_products = [];
-
-                                foreach ($services['data'] as $row) {
-                                    $category_value = mb_substr(removeWhiteSpace($row['category']), 0, 130);
-                                    if ($category_value !== $name_category) {
-                                        continue;
-                                    }
-
-                                    $name_product = mb_substr(removeWhiteSpace($row['name']), 0, 130);
-                                    $text_product = js($name_product);
-
-                                    if (!$db->has('products', ['service' => $row['service'], 'api' => $result_api['name'], 'name' => $text_product, 'category_id' => $category_id])) {
-                                        $orig_rate = $row['rate'];
-                                        $rate = $row['rate'];
-                                        if ($admin_data['p_s']['convert'] && $usd_rate > 0) {
-                                            $rate *= $usd_rate;
-                                        }
-                                        if ($admin_data['p_s']['up'] != 0) {
-                                            $rate = up_price($rate, $admin_data['p_s']['up']);
-                                        }
-                                        if ($admin_data['p_s']['round'] != 0) {
-                                            $rate = round_up($rate, $admin_data['p_s']['round']);
-                                        }
-
-                                        $price = $rate;
-                                        $min = $row['min'];
-                                        $max = $row['max'];
-                                        $info = removeWhiteSpace($row['desc'] ?? '');
-                                        $ser_id = $row['service'];
-                                        $ordering = (int) $db->max('products', 'ordering', ['category_id' => $category_id]);
-                                        $ordering += 1;
-
-                                        $product_type = 'default';
-                                        if (isset($row['type']) && !empty($row['type'])) {
-                                            $api_type = strtolower(trim($row['type']));
-                                            if (in_array($api_type, ['default', 'custom_comments', 'package'])) {
-                                                $product_type = $api_type;
-                                            }
-                                        }
-
-                                        $db->insert('products', [
-                                            'name' => $text_product,
-                                            'price' => $price,
-                                            'price_usd' => $admin_data['p_s']['convert'] ? (float) $orig_rate : 0,
-                                            'cost_price' => $admin_data['p_s']['convert'] ? (float) ($orig_rate * $usd_rate) : (float) $orig_rate,
-                                            'min' => $min,
-                                            'max' => $max,
-                                            'info' => $info,
-                                            'api' => $result_api['name'],
-                                            'service' => $ser_id,
-                                            'category_id' => $category_id,
-                                            'ordering' => $ordering,
-                                            'type' => $product_type,
-                                        ]);
-                                        if ($db->id()) {
-                                            $add_count += 1;
-                                            $added_products[] = [
-                                                'name'       => json_decode($text_product),
-                                                'service'    => $ser_id,
-                                                'cost_price' => $admin_data['p_s']['convert'] ? (float) ($orig_rate * $usd_rate) : (float) $orig_rate,
-                                                'price'      => (float) $price,
-                                                'unit_price' => (float) price_once($min, $max, $price, $product_type),
-                                                'price_usd'  => $admin_data['p_s']['convert'] ? (float) $orig_rate : 0,
-                                                'min'        => (int) $min,
-                                                'max'        => (int) $max,
-                                            ];
-                                        }
-                                    }
-                                }
-
-                                unset($data_file[$id]);
-                                $data_file = array_values($data_file);
-                                file_put_contents(ROOTPATH . '/temp/' . $fid . '.json', json_encode($data_file));
-
-                                $report_key = save_update_log([
-                                    'type' => 7,
-                                    'type_label' => $key_admin['update_api_type']['type_7'],
-                                    'api' => json_decode($result_api['name']),
-                                    'category' => $name_category,
-                                    'category_new' => !$category_exists,
-                                    'add_count' => $add_count,
-                                    'products' => $added_products,
-                                ]);
-                                $report_url = 'https://' . $domin . '/update_report.php?k=' . $report_key;
-
-                                $total_categories = count($data_file);
-                                if ($total_categories > 0) {
-                                    $page_number = min($page_number, max(1, ceil($total_categories / 20)));
-                                    $admin_data['page_number'] = $page_number;
-                                    admin_data(['data[JSON]' => $admin_data]);
-                                    alert_admin(['update_api_ok', 7, $add_count, $category_exists ? 1 : 0]);
-                                    sm_admin(['update_report_link', $report_url, 'category', $name_category]);
-                                    edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'category', $page_number]);
-                                } else {
-                                    admin_step('products');
-                                    sm_admin(['update_api_ok', 7, $add_count, $category_exists ? 1 : 0], ['products_panel']);
-                                    sm_admin(['update_report_link', $report_url, 'final']);
-                                }
-                            } else {
-                                alert_admin(['update_api_product_error_1']);
-                            }
-                            break;
-                        }
-
-                        if (!$db->has('categories', ['name' => $text_en, 'category_id' => null])) {
+                        if ($name_category !== '' && !catalog_by_name('categories', $name_category, ['category_id' => null], 'id')) {
                             $admin_data['category_id'] = $id;
                             admin_data(['step' => 'update_api_5', 'data[JSON]' => $admin_data]);
                             edt_admin(['update_api_add_category_1'], ['type_add_category']);
@@ -593,19 +681,13 @@ function admin_data_step()
                         edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'product', $page_number]);
                         break;
                     case 'product':
-                        /** List Category id == null */
-                        $result = $db->select('categories', ['name', 'id'], ['category_id' => null]);
-
-                        foreach ($result as $row) {
-                            $categories[$row['id']] = json_decode($row['name']);
-                        }
+                        $categories = admin_update_api_parent_categories();
                         $admin_data['page_number_2'] = 1;
                         $admin_data['product_id'] = $id;
                         admin_data(['step' => 'update_api_6', 'data[JSON]' => $admin_data]);
                         edt_admin(['update_api_2'], ['update_api_select_product', $categories, 'product', 1]);
                         break;
                     default:
-                        # code...
                         break;
                 }
             } elseif ($admin['step'] == 'update_api_6') {
@@ -626,9 +708,9 @@ function admin_data_step()
                         $id = $admin_data['category_id'];
 
 
-                        $name_category = mb_substr(removeWhiteSpace($data_file[$id]), 0, 130);
+                        $name_category = catalog_name($data_file[$id] ?? '', 130);
                         $text_en = js($name_category);
-                        if (!$db->has('categories', ['name' => $text_en, 'category_id' => $category_id])) {
+                        if ($name_category !== '' && !catalog_by_name('categories', $name_category, ['category_id' => $category_id], 'id')) {
 
                             $ordering = (int) $db->max('categories', 'ordering', ['category_id' => $category_id]);
                             $ordering += 1;
@@ -641,7 +723,7 @@ function admin_data_step()
                             $db->insert('categories', $in_data);
                             if ($db->id()) {
                                 unset($data_file[$id]);
-                                edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'category', $admin_data['page_number_2']]);
+                                edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'category', $admin_data['page_number'] ?? 1]);
 
                                 file_put_contents(ROOTPATH . '/temp/' . $fid . '.json', json_encode($data_file));
                                 admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
@@ -654,59 +736,47 @@ function admin_data_step()
                     case 'page':
                         break;
                     case 'page2':
-                        /** List Category id == null */
-                        $result = $db->select('categories', ['name', 'id'], ['category_id' => null]);
-
-                        foreach ($result as $row) {
-                            $categories[$row['id']] = json_decode($row['name']);
-                        }
+                        $categories = admin_update_api_parent_categories();
                         $admin_data['page_number_2'] = $id;
                         admin_data(['data[JSON]' => $admin_data]);
                         edt_admin(['update_api_2'], ['update_api_select_product', $categories, 'sub_category', $id]);
                         break;
                     case 'page3':
-                        /** List Category id == null */
-                        $result = $db->select('categories', ['name', 'id'], ['category_id' => null]);
-
-                        foreach ($result as $row) {
-                            $categories[$row['id']] = json_decode($row['name']);
-                        }
+                        $categories = admin_update_api_parent_categories();
                         $admin_data['page_number_2'] = $id;
                         admin_data(['data[JSON]' => $admin_data]);
                         edt_admin(['update_api_2'], ['update_api_select_product', $categories, 'product', $id]);
                         break;
                     case 'product':
                         if ($db->has('categories', ['category_id' => $id])) {
-                            /** List Category id == null */
-                            $result = $db->select('categories', ['name', 'id'], ['category_id' => $id]);
-
-                            foreach ($result as $row) {
-                                $categories[$row['id']] = json_decode($row['name']);
-                            }
+                            $categories = admin_update_api_parent_categories($id);
                             $admin_data['page_number_3'] = 1;
                             $admin_data['category_id'] = $id;
                             admin_data(['step' => 'update_api_7', 'data[JSON]' => $admin_data]);
                             edt_admin(['update_api_2'], ['update_api_select_product', $categories, 'product', 1]);
                         } else {
+                            $currency = require_supplier_price_currency((int) $admin_data['api_id'], $admin_data['p_s'] ?? []);
+                            if ($currency === null) {
+                                break;
+                            }
                             $p_s = $admin_data['p_s'];
                             $data_file = json_decode(file_get_contents(ROOTPATH . '/temp/' . $fid . '.json'), true);
 
                             $services = $api->services($result_api);
 
-                            $true = true;
+                            $true = false;
                             $usd_rate = $settings['usd_rate'];
                             foreach ($services['data'] as $row) {
                                 if ($row['service'] == $admin_data['product_id']) {
-                                    $name_product = mb_substr(removeWhiteSpace($row['name']), 0, 130);
-                                    $text_en = js($name_product);
+                                    $name_product = catalog_name($row['name'], 130);
 
-                                    if (!$db->has('products', ['service' => $row['service'], 'api' => $result_api['name'], 'name' => $text_en, 'category_id' => $id])) {
-                                        $orig_rate = $row['rate'];
-                                        $row['rate'] = ($p_s['convert'] && $usd_rate > 0) ? $row['rate'] * $usd_rate : $row['rate'];
-                                        $row['rate'] = ($p_s['up'] > 0) ? up_price($row['rate'], $p_s['up']) : $row['rate'];
-                                        $row['rate'] = ($p_s['round'] > 0) ? round_up($row['rate'], $p_s['round']) : $row['rate'];
-                                        $row['_price_usd'] = $p_s['convert'] ? (float) $orig_rate : 0;
-                                        $row['_cost_price'] = $p_s['convert'] ? (float) ($orig_rate * $usd_rate) : (float) $orig_rate;
+                                    if ($name_product !== '' && !catalog_by_name('products', $name_product, ['service' => $row['service'], 'api' => $result_api['name'], 'category_id' => $id], 'id')) {
+                                        $pricing = supplier_product_prices($row['rate'] ?? null, $p_s, $currency, $usd_rate);
+                                        if ($pricing === null) {
+                                            $true = false;
+                                            break;
+                                        }
+                                        $row['_pricing'] = $pricing;
                                         $product = $row;
                                         $true = true;
                                     } else {
@@ -719,13 +789,12 @@ function admin_data_step()
                             }
 
                             if ($true) {
-                                $name_product = mb_substr(removeWhiteSpace($product['name']), 0, 130);
+                                $name_product = catalog_name($product['name'], 130);
                                 $text_en = js($name_product);
 
                                 $ordering = (int) $db->max('products', 'ordering', ['category_id' => $id]);
                                 $ordering += 1;
 
-                                $price = $product['rate'];
                                 $min = $product['min'];
                                 $max = $product['max'];
                                 $desc = removeWhiteSpace($product['desc'] ?? '');
@@ -741,9 +810,6 @@ function admin_data_step()
 
                                 $db->insert('products', [
                                     'name' => $text_en,
-                                    'price' => $price,
-                                    'price_usd' => $product['_price_usd'] ?? 0,
-                                    'cost_price' => $product['_cost_price'] ?? 0,
                                     'min' => $min,
                                     'max' => $max,
                                     'info' => $desc,
@@ -752,10 +818,10 @@ function admin_data_step()
                                     'category_id' => $id,
                                     'ordering' => $ordering,
                                     'type' => $product_type,
-                                ]);
+                                ] + $product['_pricing']);
                                 if ($db->id()) {
                                     unset($data_file[$ser_id]);
-                                    admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
+                                    admin_data(['step' => 'update_api_product_list', 'data[JSON]' => $admin_data]);
                                     edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'product', $admin_data['page_number']]);
                                     file_put_contents(ROOTPATH . '/temp/' . $fid . '.json', json_encode($data_file));
 
@@ -770,7 +836,6 @@ function admin_data_step()
                         }
                         break;
                     default:
-                        # code...
                         break;
                 }
             } elseif ($admin['step'] == 'update_api_7') {
@@ -783,36 +848,34 @@ function admin_data_step()
 
                 switch ($type) {
                     case 'page3':
-                        /** List Category id == null */
-                        $result = $db->select('categories', ['name', 'id'], ['category_id' => $admin_data['category_id']]);
-
-                        foreach ($result as $row) {
-                            $categories[$row['id']] = json_decode($row['name']);
-                        }
+                        $categories = admin_update_api_parent_categories((int) $admin_data['category_id']);
                         $admin_data['page_number_3'] = $id;
                         admin_data(['data[JSON]' => $admin_data]);
                         edt_admin(['update_api_2'], ['update_api_select_product', $categories, 'product', $id]);
                         break;
                     case 'product':
+                        $currency = require_supplier_price_currency((int) $admin_data['api_id'], $admin_data['p_s'] ?? []);
+                        if ($currency === null) {
+                            break;
+                        }
                         $p_s = $admin_data['p_s'];
                         $data_file = json_decode(file_get_contents(ROOTPATH . '/temp/' . $fid . '.json'), true);
 
                         $services = $api->services($result_api);
 
-                        $true = true;
+                        $true = false;
                         $usd_rate = $settings['usd_rate'];
                         foreach ($services['data'] as $row) {
                             if ($row['service'] == $admin_data['product_id']) {
-                                $name_product = mb_substr(removeWhiteSpace($row['name']), 0, 130);
-                                $text_en = js($name_product);
+                                $name_product = catalog_name($row['name'], 130);
 
-                                if (!$db->has('products', ['service' => $row['service'], 'api' => $result_api['name'], 'name' => $text_en, 'category_id' => $id])) {
-                                    $orig_rate = $row['rate'];
-                                    $row['rate'] = ($p_s['convert'] && $usd_rate > 0) ? $row['rate'] * $usd_rate : $row['rate'];
-                                    $row['rate'] = ($p_s['up'] > 0) ? up_price($row['rate'], $p_s['up']) : $row['rate'];
-                                    $row['rate'] = ($p_s['round'] > 0) ? round_up($row['rate'], $p_s['round']) : $row['rate'];
-                                    $row['_price_usd'] = $p_s['convert'] ? (float) $orig_rate : 0;
-                                    $row['_cost_price'] = $p_s['convert'] ? (float) ($orig_rate * $usd_rate) : (float) $orig_rate;
+                                if ($name_product !== '' && !catalog_by_name('products', $name_product, ['service' => $row['service'], 'api' => $result_api['name'], 'category_id' => $id], 'id')) {
+                                    $pricing = supplier_product_prices($row['rate'] ?? null, $p_s, $currency, $usd_rate);
+                                    if ($pricing === null) {
+                                        $true = false;
+                                        break;
+                                    }
+                                    $row['_pricing'] = $pricing;
                                     $product = $row;
                                     $true = true;
                                 } else {
@@ -825,13 +888,12 @@ function admin_data_step()
                         }
 
                         if ($true) {
-                            $name_product = mb_substr(removeWhiteSpace($product['name']), 0, 130);
+                            $name_product = catalog_name($product['name'], 130);
                             $text_en = js($name_product);
 
                             $ordering = (int) $db->max('products', 'ordering', ['category_id' => $id]);
                             $ordering += 1;
 
-                            $price = $product['rate'];
                             $min = $product['min'];
                             $max = $product['max'];
                             $desc = removeWhiteSpace($product['desc'] ?? '');
@@ -847,9 +909,6 @@ function admin_data_step()
 
                             $db->insert('products', [
                                 'name' => $text_en,
-                                'price' => $price,
-                                'price_usd' => $product['_price_usd'] ?? 0,
-                                'cost_price' => $product['_cost_price'] ?? 0,
                                 'min' => $min,
                                 'max' => $max,
                                 'info' => $desc,
@@ -858,10 +917,10 @@ function admin_data_step()
                                 'category_id' => $id,
                                 'ordering' => $ordering,
                                 'type' => $product_type,
-                            ]);
+                            ] + $product['_pricing']);
                             if ($db->id()) {
                                 unset($data_file[$ser_id]);
-                                admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
+                                admin_data(['step' => 'update_api_product_list', 'data[JSON]' => $admin_data]);
                                 edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'product', $admin_data['page_number']]);
                                 file_put_contents(ROOTPATH . '/temp/' . $fid . '.json', json_encode($data_file));
 
@@ -877,6 +936,7 @@ function admin_data_step()
             }
             break;
         case text_starts_with($data, 'add_api_'):
+            check_allow('products');
             $str = str_replace('add_api_', '', $data);
             if ($admin['step'] == 'update_api_5') {
                 $admin_data = json_decode($admin['data'], true);
@@ -885,9 +945,9 @@ function admin_data_step()
                 switch ($str) {
                     case 'category':
                         $id = $admin_data['category_id'];
-                        $name_category = mb_substr(removeWhiteSpace($data_file[$id]), 0, 130);
+                        $name_category = catalog_name($data_file[$id] ?? '', 130);
                         $text_en = js($name_category);
-                        if (!$db->has('categories', ['name' => $text_en, 'category_id' => null])) {
+                        if ($name_category !== '' && !catalog_by_name('categories', $name_category, ['category_id' => null], 'id')) {
 
                             $ordering = (int) $db->max('categories', 'ordering', ['category_id' => null]);
                             $ordering += 1;
@@ -911,19 +971,14 @@ function admin_data_step()
                         }
                         break;
                     case 'sub_category':
-                        /** List Category id == null */
-                        $result = $db->select('categories', ['name', 'id'], ['category_id' => null]);
-
-                        foreach ($result as $row) {
-                            $categories[$row['id']] = json_decode($row['name']);
-                        }
+                        $categories = admin_update_api_parent_categories();
                         $admin_data['page_number_2'] = 1;
                         admin_data(['step' => 'update_api_6', 'data[JSON]' => $admin_data]);
                         edt_admin(['update_api_2'], ['update_api_select_product', $categories, 'sub_category', 1]);
                         break;
                     case 'cancel':
                         admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
-                        edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'category', $admin_data['page_number']]);
+                        edt_admin(['update_api_2'], ['update_api_select_product', $data_file, 'category', $admin_data['page_number'] ?? 1]);
                         break;
                 }
             }
@@ -950,9 +1005,8 @@ function admin_data_step()
             break;
 
         case 'rate_fetch_now':
-            $new_rate = fetch_usd_rate();
+            $new_rate = refresh_usd_rate();
             if ($new_rate > 0) {
-                apply_usd_rate_update($new_rate);
                 render_rate_panel($message_id);
                 alert_admin(['usd_rate_updated', $new_rate], true);
             } else {
@@ -962,19 +1016,19 @@ function admin_data_step()
 
         case 'rate_set_usd':
             admin_data(['step' => 'rate_input', 'data[JSON]' => ['field' => 'usd', 'msgid' => $message_id]]);
-            edt_admin(['rate_ask_usd', number_format((float) get_option('usd_rate', 0))], ['rate_prompt_back'], $message_id);
+            edt_admin(['rate_ask_usd', nformat(get_option('usd_rate', 0), 4)], ['rate_prompt_back'], $message_id);
             alert_admin(['none']);
             break;
 
         case 'rate_set_starz':
             admin_data(['step' => 'rate_input', 'data[JSON]' => ['field' => 'starz', 'msgid' => $message_id]]);
-            edt_admin(['rate_ask_starz', number_format((float) get_option('starz_rate', 0))], ['rate_prompt_back'], $message_id);
+            edt_admin(['rate_ask_starz', nformat(get_option('starz_rate', 0), 4)], ['rate_prompt_back'], $message_id);
             alert_admin(['none']);
             break;
 
         case 'rate_set_starz_usd':
             admin_data(['step' => 'rate_input', 'data[JSON]' => ['field' => 'starz_usd', 'msgid' => $message_id]]);
-            edt_admin(['rate_ask_starz_usd', number_format((float) get_option('starz_rate_usd', 0), 4)], ['rate_prompt_back'], $message_id);
+            edt_admin(['rate_ask_starz_usd', nformat(get_option('starz_rate_usd', 0), 8)], ['rate_prompt_back'], $message_id);
             alert_admin(['none']);
             break;
 
@@ -991,13 +1045,24 @@ function admin_data_step()
             break;
 
         case 'admin_add_product_confirm':
+            check_allow('products');
             if ($admin['step'] === 'add_product_confirm') {
                 $admin_data = json_decode($admin['data'], true);
                 $pending = $admin_data['pending'] ?? null;
                 if ($pending) {
                     $ordering = (int) $db->max('products', 'ordering', ['category_id' => $pending['category_id']]);
                     $ordering += 1;
+                    $name = catalog_name(catalog_display_name($pending['name'] ?? ''));
+                    if ($name === '') {
+                        alert_admin(['catalog_name_required'], true);
+                        break;
+                    }
+                    if (catalog_by_name('products', $name, ['category_id' => $pending['category_id']], 'id')) {
+                        alert_admin(['product_add_error_2'], true);
+                        break;
+                    }
                     $insert_data = $pending;
+                    $insert_data['name'] = js($name);
                     $next = $insert_data['next'];
                     $next_variant = $insert_data['next_variant'] ?? 0;
                     unset($insert_data['next'], $insert_data['next_variant']);
@@ -1037,6 +1102,7 @@ function admin_data_step()
             break;
 
         case 'admin_add_product_retry':
+            check_allow('products');
             if ($admin['step'] === 'add_product_confirm') {
                 $admin_data = json_decode($admin['data'], true);
                 unset($admin_data['pending']);
@@ -1059,28 +1125,64 @@ function admin_data_step()
             break;
 
         case text_starts_with($data, 'adminupdate_'):
+            check_allow('products');
             $str = str_replace('adminupdate_', '', $data);
             $admin_data = json_decode($admin['data'], true);
-            if ($admin['step'] == 'update_api_4') {
+            if ($admin['step'] == 'update_api_4' && isset($admin_data['p_s'], $admin_data['update_type'])) {
                 switch ($str) {
                     case 'next':
-                        edt_admin(['update_api_wait']);
-                        $result_api = $db->get('apis', '*', ['id' => $admin_data['api_id']]);
                         $p_s = $admin_data['p_s'];
+                        $updates_prices = (int) $admin_data['update_type'] !== 6 || !empty($p_s['price']) || !empty($p_s['cost']);
+                        $currency = $updates_prices ? require_supplier_price_currency((int) $admin_data['api_id'], $admin_data['p_s'] ?? []) : null;
+                        if ($updates_prices && $currency === null) {
+                            break;
+                        }
+                        if (!empty($admin_data['auto'])) {
+                            if (!$p_s['name'] && !$updates_prices && !$p_s['min'] && !$p_s['info']) {
+                                alert_admin(['auto_update_nothing'], true);
+                                break;
+                            }
+                            if (!empty($admin_data['auto_edit'])) {
+                                $rule = $db->get('auto_updates', '*', ['id' => (int) $admin_data['auto_edit']]);
+                                if ($rule) {
+                                    $p_s['report_empty'] = auto_update_get((int) $rule['api_id'])['settings']['report_empty'];
+                                    $db->update('auto_updates', ['settings[JSON]' => $p_s], ['id' => $rule['id']]);
+                                }
+                                admin_data(['step' => 'update_api_2', 'data[JSON]' => ['api_id' => (int) $admin_data['api_id']]]);
+                                auto_update_panel((int) $admin_data['api_id']);
+                            } else {
+                                unset($p_s['currency'], $p_s['convert']);
+                                $admin_data['p_s'] = $p_s;
+                                admin_data(['step' => 'update_api_auto_interval', 'data[JSON]' => $admin_data]);
+                                edt_admin(['auto_update_interval'], ['auto_update_interval_kb']);
+                            }
+                            alert_admin(['none']);
+                            break;
+                        }
+                        $result_api = $db->get('apis', '*', ['id' => $admin_data['api_id']]);
+                        if (!$result_api) {
+                            alert_admin(['not_found_api'], true);
+                            break;
+                        }
+                        $services = $api->services($result_api);
+                        if (empty($services['result']) || !is_array($services['data'] ?? null)) {
+                            alert_admin(['update_api_import_services_failed'], true);
+                            break;
+                        }
+                        alert_admin(['none']);
+                        edt_admin(['update_api_wait']);
 
                         switch ($admin_data['update_type']) {
                             case '2':
 
-                                $services = $api->services($result_api);
                                 $list = [];
                                 $products = [];
                                 $ids = [];
 
                                 foreach ($services['data'] as $row) {
-                                    if (!in_array($row['category'], $list)) {
-                                        $name_category = mb_substr(removeWhiteSpace($row['category']), 0, 130);
-                                        $text_en = js($name_category);
-                                        $id = $db->get('categories', 'id', ['name' => $text_en]);
+                                    if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
+                                        $name_category = catalog_name($row['category'], 130);
+                                        $id = catalog_by_name('categories', $name_category, [], 'id');
                                         if ($id) {
                                             $list[] = $row['category'];
                                             $ids[$row['category']] = $id;
@@ -1089,35 +1191,32 @@ function admin_data_step()
                                 }
                                 $usd_rate = $settings['usd_rate'];
                                 foreach ($services['data'] as $row) {
-                                    if (in_array($row['category'], $list)) {
-                                        $name_product = mb_substr(removeWhiteSpace($row['name']), 0, 130);
-                                        $text_en = js($name_product);
+                                    if (in_array($row['category'], $list, true)) {
+                                        $name_product = catalog_name($row['name'], 130);
                                         $cate = $ids[$row['category']];
 
-                                        if (!$db->has('products', ['service' => $row['service'], 'api' => $result_api['name'], 'name' => $text_en, 'category_id' => $cate])) {
-                                            $orig_rate = $row['rate'];
-                                            $row['rate'] = ($p_s['convert'] && $usd_rate > 0) ? $row['rate'] * $usd_rate : $row['rate'];
-                                            $row['rate'] = ($p_s['up'] > 0) ? up_price($row['rate'], $p_s['up']) : $row['rate'];
-                                            $row['rate'] = ($p_s['round'] > 0) ? round_up($row['rate'], $p_s['round']) : $row['rate'];
-                                            $row['_price_usd'] = $p_s['convert'] ? (float) $orig_rate : 0;
-                                            $row['_cost_price'] = $p_s['convert'] ? (float) ($orig_rate * $usd_rate) : (float) $orig_rate;
+                                        if ($name_product !== '' && !catalog_by_name('products', $name_product, ['service' => $row['service'], 'api' => $result_api['name'], 'category_id' => $cate], 'id')) {
+                                            $pricing = supplier_product_prices($row['rate'] ?? null, $p_s, $currency, $usd_rate);
+                                            if ($pricing === null) {
+                                                continue;
+                                            }
+                                            $row['_pricing'] = $pricing;
                                             $products[] = $row;
                                         }
                                     }
                                 }
 
                                 $add_count = 0;
-                                $not = 0;
                                 $added_products = [];
                                 foreach ($products as $value) {
-                                    $name_product = mb_substr(removeWhiteSpace($value['name']), 0, 130);
+                                    $name_product = catalog_name($value['name'], 130);
                                     $text_en = js($name_product);
                                     $cate = $ids[$value['category']];
 
                                     $ordering = (int) $db->max('products', 'ordering', ['category_id' => $cate]);
                                     $ordering += 1;
 
-                                    $price = $value['rate'];
+                                    $price = $value['_pricing']['price'];
                                     $min = $value['min'];
                                     $max = $value['max'];
                                     $info = removeWhiteSpace($value['desc'] ?? '');
@@ -1133,9 +1232,6 @@ function admin_data_step()
 
                                     $db->insert('products', [
                                         'name' => $text_en,
-                                        'price' => $price,
-                                        'price_usd' => $value['_price_usd'] ?? 0,
-                                        'cost_price' => $value['_cost_price'] ?? 0,
                                         'min' => $min,
                                         'max' => $max,
                                         'info' => $info,
@@ -1144,17 +1240,17 @@ function admin_data_step()
                                         'category_id' => $cate,
                                         'ordering' => $ordering,
                                         'type' => $product_type,
-                                    ]);
+                                    ] + $value['_pricing']);
                                     $insert = $db->id();
                                     if ($insert) {
                                         $add_count += 1;
                                         $added_products[] = [
                                             'name'       => json_decode($text_en),
                                             'service'    => $ser_id,
-                                            'cost_price' => (float) ($value['_cost_price'] ?? 0),
+                                            'cost_price' => (float) $value['_pricing']['cost_price'],
                                             'price'      => (float) $price,
                                             'unit_price' => (float) price_once($min, $max, $price, $product_type),
-                                            'price_usd'  => (float) ($value['_price_usd'] ?? 0),
+                                            'price_usd'  => (float) $value['_pricing']['price_usd'],
                                             'min'        => (int) $min,
                                             'max'        => (int) $max,
                                         ];
@@ -1167,41 +1263,38 @@ function admin_data_step()
                                     'add_count' => $add_count,
                                     'products' => $added_products,
                                 ]);
-                                admin_step('products');
-                                sm_admin(['update_api_ok', 2, $add_count], ['products_panel']);
+                                admin_update_api_finish((int) $admin_data['api_id'], ['update_api_ok', 2, $add_count]);
                                 sm_admin(['update_report_link', 'https://' . $domin . '/update_report.php?k=' . $report_key, 'update']);
                                 break;
                             case '4':
 
-                                $services = $api->services($result_api);
 
                                 $list = [];
                                 foreach ($services['data'] as $service) {
 
-                                    $name_category = mb_substr(removeWhiteSpace($service['name']), 0, 130);
-                                    $text_en = js($name_category);
-                                    if (!$db->has('products', ['name' => $text_en, 'api' => $result_api['name']])) {
+                                    $name_category = catalog_name($service['name'], 130);
+                                    if ($name_category !== '' && !catalog_by_name('products', $name_category, ['api' => $result_api['name']], 'id')) {
                                         $list[$service['service']] = $name_category;
                                     }
                                 }
                                 $admin_data['page_number'] = 1;
+                                $admin_data['product_list_started'] = true;
                                 file_put_contents(ROOTPATH . '/temp/' . $fid . '.json', json_encode($list));
-                                admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
+                                admin_data(['step' => 'update_api_product_list', 'data[JSON]' => $admin_data]);
                                 edt_admin(['update_api_2'], ['update_api_select_product', $list, 'product', 1]);
 
                                 break;
                             case '5':
 
-                                $services = $api->services($result_api);
                                 $list = [];
                                 $products = [];
                                 $ids = [];
 
                                 foreach ($services['data'] as $row) {
-                                    if (!in_array($row['category'], $list)) {
-                                        $name_category = mb_substr(removeWhiteSpace($row['category']), 0, 130);
+                                    if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
+                                        $name_category = catalog_name($row['category'], 130);
                                         $text_en = js($name_category);
-                                        $id = $db->get('categories', 'id', ['name' => $text_en]);
+                                        $id = catalog_by_name('categories', $name_category, [], 'id');
                                         if ($id) {
                                             $list[] = $row['category'];
                                             $ids[$row['category']] = $id;
@@ -1227,36 +1320,33 @@ function admin_data_step()
                                 }
                                 $usd_rate = $settings['usd_rate'];
                                 foreach ($services['data'] as $row) {
-                                    if (in_array($row['category'], $list)) {
-                                        $name_product = mb_substr(removeWhiteSpace($row['name']), 0, 130);
-                                        $text_en = js($name_product);
+                                    if (in_array($row['category'], $list, true)) {
+                                        $name_product = catalog_name($row['name'], 130);
                                         $cate = $ids[$row['category']];
 
-                                        $id = $db->has('products', ['service' => $row['service'], 'api' => $result_api['name'], 'name' => $text_en, 'category_id' => $cate]);
-                                        if (!$id) {
-                                            $orig_rate = $row['rate'];
-                                            $row['rate'] = ($p_s['convert'] && $usd_rate > 0) ? $row['rate'] * $usd_rate : $row['rate'];
-                                            $row['rate'] = ($p_s['up'] > 0) ? up_price($row['rate'], $p_s['up']) : $row['rate'];
-                                            $row['rate'] = ($p_s['round'] > 0) ? round_up($row['rate'], $p_s['round']) : $row['rate'];
-                                            $row['_price_usd'] = $p_s['convert'] ? (float) $orig_rate : 0;
-                                            $row['_cost_price'] = $p_s['convert'] ? (float) ($orig_rate * $usd_rate) : (float) $orig_rate;
+                                        $id = catalog_by_name('products', $name_product, ['service' => $row['service'], 'api' => $result_api['name'], 'category_id' => $cate], 'id');
+                                        if ($name_product !== '' && !$id) {
+                                            $pricing = supplier_product_prices($row['rate'] ?? null, $p_s, $currency, $usd_rate);
+                                            if ($pricing === null) {
+                                                continue;
+                                            }
+                                            $row['_pricing'] = $pricing;
                                             $products[] = $row;
                                         }
                                     }
                                 }
 
                                 $add_count = 0;
-                                $not = 0;
                                 $added_products = [];
                                 foreach ($products as $value) {
-                                    $name_product = mb_substr(removeWhiteSpace($value['name']), 0, 130);
+                                    $name_product = catalog_name($value['name'], 130);
                                     $text_en = js($name_product);
                                     $cate = $ids[$value['category']];
 
                                     $ordering = (int) $db->max('products', 'ordering', ['category_id' => $cate]);
                                     $ordering += 1;
 
-                                    $price = $value['rate'];
+                                    $price = $value['_pricing']['price'];
                                     $min = $value['min'];
                                     $max = $value['max'];
                                     $info = removeWhiteSpace($value['desc'] ?? '');
@@ -1272,9 +1362,6 @@ function admin_data_step()
 
                                     $db->insert('products', [
                                         'name' => $text_en,
-                                        'price' => $price,
-                                        'price_usd' => $value['_price_usd'] ?? 0,
-                                        'cost_price' => $value['_cost_price'] ?? 0,
                                         'min' => $min,
                                         'max' => $max,
                                         'info' => $info,
@@ -1283,17 +1370,17 @@ function admin_data_step()
                                         'category_id' => $cate,
                                         'ordering' => $ordering,
                                         'type' => $product_type,
-                                    ]);
+                                    ] + $value['_pricing']);
                                     $insert = $db->id();
                                     if ($insert) {
                                         $add_count += 1;
                                         $added_products[] = [
                                             'name'       => json_decode($text_en),
                                             'service'    => $ser_id,
-                                            'cost_price' => (float) ($value['_cost_price'] ?? 0),
+                                            'cost_price' => (float) $value['_pricing']['cost_price'],
                                             'price'      => (float) $price,
                                             'unit_price' => (float) price_once($min, $max, $price, $product_type),
-                                            'price_usd'  => (float) ($value['_price_usd'] ?? 0),
+                                            'price_usd'  => (float) $value['_pricing']['price_usd'],
                                             'min'        => (int) $min,
                                             'max'        => (int) $max,
                                         ];
@@ -1306,108 +1393,14 @@ function admin_data_step()
                                     'add_count' => $add_count,
                                     'products' => $added_products,
                                 ]);
-                                admin_step('products');
-                                sm_admin(['update_api_ok', 2, $add_count], ['products_panel']);
+                                admin_update_api_finish((int) $admin_data['api_id'], ['update_api_ok', 2, $add_count]);
                                 sm_admin(['update_report_link', 'https://' . $domin . '/update_report.php?k=' . $report_key, 'update']);
 
                                 break;
                             case '6':
-                                $add_count = 0;
-                                $off_count = 0;
-                                $disabled_products = [];
-
-                                $services = $api->services($result_api);
-                                $products = [];
-                                $usd_rate = $settings['usd_rate'];
-                                foreach ($services['data'] as $row) {
-                                    $products[$row['service']] = $row;
-                                }
-                                $result_products = $db->select('products', '*', ['api' => $result_api['name']]);
-                                $updated_products = [];
-                                foreach ($result_products as $key => $value) {
-                                    if (!isset($products[$value['service']])) {
-                                        if ($p_s['min']) {
-                                            $db->update('products', ['status' => 0], ['id' => $value['id']]);
-                                            $off_count += 1;
-                                            $disabled_products[] = [
-                                                'id'      => $value['id'],
-                                                'service' => $value['service'],
-                                                'name'    => json_decode($value['name']),
-                                            ];
-                                        }
-                                        continue;
-                                    }
-
-                                    $data_p = $products[$value['service']];
-                                    $s = [];
-
-                                    if ($p_s['name']) {
-                                        $name_product = mb_substr(removeWhiteSpace($data_p['name']), 0, 130);
-                                        $text_en = js($name_product);
-                                        $s['name'] = $text_en;
-                                    }
-
-                                    if ($p_s['price']) {
-                                        $price = $data_p['rate'];
-                                        $price = ($p_s['convert'] && $usd_rate > 0) ? $price * $usd_rate : $price;
-
-                                        if ($p_s['up'] != 0) {
-                                            $price = up_price($price, $p_s['up']);
-                                        }
-
-                                        if ($p_s['round'] != 0) {
-                                            $price = round_up($price, $p_s['round']);
-                                        }
-
-                                        if ($p_s['price_type'] == 1 && $price < $value['price']) {
-                                            $price = $value['price'];
-                                        }
-
-                                        $s['price'] = $price;
-                                        $s['price_usd'] = $p_s['convert'] ? (float) $data_p['rate'] : 0;
-                                        $s['cost_price'] = $p_s['convert'] ? (float) ($data_p['rate'] * $usd_rate) : (float) $data_p['rate'];
-                                    }
-
-                                    if ($p_s['min']) {
-                                        $s['min'] = $data_p['min'];
-                                        $s['max'] = $data_p['max'];
-                                        $s['status'] = 1;
-                                    }
-
-                                    if ($p_s['info']) {
-                                        $s['info'] = removeWhiteSpace($data_p['desc'] ?? '');
-                                    }
-
-                                    if (isset($data_p['type']) && !empty($data_p['type'])) {
-                                        $api_type = strtolower(trim($data_p['type']));
-                                        if (in_array($api_type, ['default', 'custom_comments', 'package'])) {
-                                            $s['type'] = $api_type;
-                                        }
-                                    }
-
-                                    if (!empty($s)) {
-                                        $db->update('products', $s, ['id' => $value['id']]);
-                                        $add_count += 1;
-
-                                        $u_new_price = isset($s['price']) ? (float) $s['price'] : (float) $value['price'];
-                                        $u_min       = (int) ($s['min'] ?? $value['min']);
-                                        $u_max       = (int) ($s['max'] ?? $value['max']);
-                                        $u_type      = $s['type'] ?? $value['type'] ?? 'default';
-                                        $u_cost      = (float) ($s['cost_price'] ?? $value['cost_price'] ?? 0);
-
-                                        $updated_products[] = [
-                                            'name'       => json_decode($s['name'] ?? $value['name']),
-                                            'service'    => $value['service'],
-                                            'cost_price' => $u_cost,
-                                            'old_price'  => (float) $value['price'],
-                                            'new_price'  => $u_new_price,
-                                            'unit_price' => (float) price_once($u_min, $u_max, $u_new_price, $u_type),
-                                            'price_usd'  => (float) ($s['price_usd'] ?? $value['price_usd'] ?? 0),
-                                            'min'        => $u_min,
-                                            'max'        => $u_max,
-                                        ];
-                                    }
-                                }
+                                $res = update_current_products($result_api, $services['data'], $p_s, $currency, $settings['usd_rate']);
+                                $add_count = $res['add_count'];
+                                $off_count = $res['off_count'];
 
                                 $report_key = save_update_log([
                                     'type' => 6,
@@ -1415,44 +1408,52 @@ function admin_data_step()
                                     'api' => json_decode($result_api['name']),
                                     'add_count' => $add_count,
                                     'off_count' => $off_count,
-                                    'settings' => $p_s,
-                                    'disabled_products' => $disabled_products,
-                                    'products' => $updated_products,
+                                    'settings' => ['currency' => $currency] + $p_s,
+                                    'disabled_products' => $res['disabled'],
+                                    'products' => $res['products'],
                                 ]);
-                                admin_step('products');
-                                sm_admin(['update_api_ok', 6, $add_count, $off_count], ['products_panel']);
+                                admin_update_api_finish((int) $admin_data['api_id'], ['update_api_ok', 6, $add_count, $off_count]);
                                 sm_admin(['update_report_link', 'https://' . $domin . '/update_report.php?k=' . $report_key, 'update']);
                                 break;
                             case '7':
-                                $services = $api->services($result_api);
-                                $list = [];
-                                foreach ($services['data'] as $row) {
-                                    if (!in_array($row['category'], $list)) {
-                                        $list[] = $row['category'];
+                                $file = ROOTPATH . '/temp/' . $fid . '.json';
+                                if (!empty($admin_data['import_list_ready']) && is_file($file)) {
+                                    $list = json_decode(file_get_contents($file), true) ?: [];
+                                } else {
+                                    $list = [];
+                                    foreach ($services['data'] as $row) {
+                                        if ($row['category'] !== '' && !in_array($row['category'], $list, true)) {
+                                            $list[] = $row['category'];
+                                        }
                                     }
+                                    file_put_contents($file, json_encode($list));
                                 }
-                                if (empty($list)) {
-                                    admin_step('products');
-                                    sm_admin(['update_api_error_1']);
-                                    break;
-                                }
-                                file_put_contents(ROOTPATH . '/temp/' . $fid . '.json', json_encode($list));
-                                admin_data(['step' => 'update_api_4', 'data[JSON]' => $admin_data]);
-                                edt_admin(['update_api_2'], ['update_api_select_product', $list, 'category', 1]);
+                                $admin_data['page_number'] ??= 1;
+                                $admin_data['import_list_ready'] = true;
+                                admin_data(['step' => 'update_api_category_list', 'data[JSON]' => $admin_data]);
+                                edt_admin([$list ? 'update_api_import_category' : 'update_api_import_no_categories'], ['update_api_select_product', $list, 'import_category', $admin_data['page_number']]);
                                 break;
                         }
                         break;
                     case 'name':
                     case 'price':
+                    case 'convert_usd':
+                    case 'cost':
                     case 'min':
                     case 'info':
-                    case 'convert':
                         $p_s = $admin_data['p_s'];
-                        $p_s[$str] = (!empty($p_s[$str])) ? 0 : 1;
+                        if ($str === 'cost' && !empty($p_s['price'])) {
+                            alert_admin(['update_api_cost_with_price'], true);
+                            break;
+                        }
+                        $p_s[$str] = empty($p_s[$str] ?? ($str === 'convert_usd' ? 1 : 0)) ? 1 : 0;
+                        if ($str === 'convert_usd') {
+                            $p_s['round_usd'] ??= 0;
+                        }
 
                         $admin_data['p_s'] = $p_s;
                         admin_data(['data[JSON]' => $admin_data]);
-                        edk_admin(['update_api_product_settings', $admin_data['update_type'], $p_s]);
+                        edk_admin(['update_api_product_settings', $admin_data['update_type'], $p_s, $admin_data['api_id']]);
                         alert_admin(['none']);
                         break;
                     case 'price_type':
@@ -1461,11 +1462,11 @@ function admin_data_step()
 
                         $admin_data['p_s'] = $p_s;
                         admin_data(['data[JSON]' => $admin_data]);
-                        edk_admin(['update_api_product_settings', $admin_data['update_type'], $p_s]);
+                        edk_admin(['update_api_product_settings', $admin_data['update_type'], $p_s, $admin_data['api_id']]);
                         alert_admin(['none']);
                         break;
                     case 'up':
-                        $r = sm_admin(['error_add_products_auto_2'])['result']['message_id'];
+                        $r = sm_admin(['error_add_products_auto_2'], ['update_api_input_back'])['result']['message_id'];
                         $admin_data['msgid1'] = $message_id;
                         $admin_data['msgid2'] = $r;
                         $admin_data['type'] = 'up';
@@ -1473,7 +1474,7 @@ function admin_data_step()
                         alert_admin(['none']);
                         break;
                     case 'round':
-                        $r = sm_admin(['error_add_products_auto_3'])['result']['message_id'];
+                        $r = sm_admin(['error_add_products_auto_3'], ['update_api_input_back'])['result']['message_id'];
                         $admin_data['msgid1'] = $message_id;
                         $admin_data['msgid2'] = $r;
                         $admin_data['type'] = 'round';
@@ -1482,7 +1483,7 @@ function admin_data_step()
                         break;
                     case 'list':
                         $p_s = $admin_data['p_s'];
-                        edk_admin(['update_api_product_settings', 6, $p_s]);
+                        edk_admin(['update_api_product_settings', 6, $p_s, $admin_data['api_id']]);
                         alert_admin(['none']);
                         break;
                 }
@@ -1533,7 +1534,7 @@ function admin_data_step()
                         break;
                     case 'page_product':
                         admin_data(['step' => 'display_product_1', 'data[JSON]' => ['type' => $str, 'msgid' => $message_id]]);
-                        edt_admin(['page_settings']);
+                        edt_admin(['page_settings', PRODUCT_PAGE_MAX]);
                         break;
                     case 'page_under':
                         admin_data(['step' => 'display_product_1', 'data[JSON]' => ['type' => $str, 'msgid' => $message_id]]);
@@ -1619,13 +1620,7 @@ function admin_data_step()
             }
             $type = custom_sort_type($id);
 
-            if (!meta_settings_ready('category')) {
-                alert_admin(['custom_sort_no_table'], true);
-                break;
-            }
-
             if ($action == 'row') {
-                # wait for text input, remember where admin was to go back after it
                 $admin_data = json_decode($admin['data'], true) ?: [];
                 $prompt = sm_admin(['custom_sort_row', $key_admin['back_admin_before']]);
                 $admin_data['csort'] = [
@@ -1660,7 +1655,6 @@ function admin_data_step()
             switch ($action) {
                 case 'by':
                     if (in_array($value, custom_sort_options($type), true)) {
-                        # tapping the selected option again returns it to default
                         if (($item['sort_by'] ?? null) === $value) {
                             unset($item['sort_by']);
                         } else {
@@ -1692,208 +1686,57 @@ function admin_data_step()
             alert_admin(['none']);
             break;
         case text_starts_with($data, 'adminoffpanel_'):
+            # on/off list of categories and products; every button carries its parent and page (…_status_{id}_{parent}_{offset}), so the list is drawn again from the database
             $str = str_replace('adminoffpanel_', '', $data);
             $ex = explode('_', $str);
             $type = $ex['0'];
-            switch ($type) {
-                case 'category':
-                    $type_2 = $ex['1'];
-                    switch ($type_2) {
-                        case 'show':
-                            $id = $ex['2'];
-                            $categoryResult = $db->get('categories', '*', ['id' => $id]);
-                            if ($categoryResult) {
-                                if ($db->has('categories', ['category_id' => $categoryResult['id']])) {
-                                    # has under
-                                    $result = get_category(['inline', 'offset' => 0, 'status' => 1], $categoryResult['id']);
-                                    if ($result) {
-                                        $c = $db->count('categories', ['category_id' => $categoryResult['id']]);
-                                        edk_admin(['category_status', $result, $c, $categoryResult['id'], 0]);
-                                    } else {
-                                        alert_user(['not_found']);
-                                    }
-                                } else {
-                                    # go show product
-                                    if ($db->has('products', ['category_id' => $categoryResult['id']])) {
-                                        # get products
-                                        $result = get_products(['inline', 'offset' => 0, 'status' => 1], $categoryResult['id']);
-                                        if ($result) {
-
-                                            $c = $db->count('products', ['category_id' => $categoryResult['id']]);
-                                            edk_admin(['product_status', $result, $c, $categoryResult['id'], 0]);
-                                        } else {
-                                            alert_user(['not_found']);
-                                        }
-                                    } else {
-                                        alert_user(['not_found']);
-                                    }
-                                }
-                            } else {
-                                alert_user(['not_found']);
-                            }
-                            alert_admin(['none']);
-                            break;
-                        case 'page':
-                            $depth = $ex['2'];
-                            $depth = ($depth == '0') ? null : $depth;
-                            $displaySettings = ($depth === null)
-                                ? json_decode($settings['display_category'], true)
-                                : json_decode($settings['display_sub_category'], true);
-
-                            $page = $displaySettings['page'];
-                            $now = $ex['3'];
-
-                            $result = get_category(['inline', 'offset' => $now, 'status' => 1], $depth);
-                            $c = $db->count('categories', ['category_id' => $depth]);
-                            edk_admin(['category_status', $result, $c, $depth, $now]);
-                            alert_admin(['none']);
-                            break;
-                        case 'back':
-                            $id = $ex['2'];
-                            $categoryResult = $db->get('categories', '*', ['id' => $id]);
-                            if ($categoryResult) {
-                                if ($categoryResult['category_id'] == null) {
-
-                                    $displaySettings = json_decode($settings['display_category'], true);
-                                    $depth = null;
-                                    $now = 0;
-
-                                    $result = get_category(['inline', 'offset' => $now, 'status' => 1], $depth);
-                                    $c = $db->count('categories', ['category_id' => $depth]);
-                                    edk_admin(['category_status', $result, $c, $depth, $now]);
-                                } else {
-
-                                    # has under
-                                    $result = get_category(['inline', 'offset' => 0, 'status' => 1], $categoryResult['category_id']);
-                                    if ($result) {
-                                        $c = $db->count('categories', ['category_id' => $categoryResult['category_id']]);
-                                        edk_admin(['category_status', $result, $c, $categoryResult['category_id'], 0]);
-                                    } else {
-                                        alert_user(['not_found']);
-                                    }
-                                }
-                            } else {
-                                alert_user(['not_found']);
-                            }
-                            alert_admin(['none']);
-                            break;
-                        case 'status':
-                            $id = $ex['2'];
-
-                            $get = $db->get('categories', 'status', ['id' => $id]);
-                            if ($get == 1) {
-                                $of = 0;
-                                alert_admin(['status_off']);
-                            } else {
-                                $of = 1;
-                                alert_admin(['status_on']);
-                            }
-                            $db->update('categories', ['status' => $of], ['id' => $id]);
-
-                            $inline_keyboard = $callback_query['message']['reply_markup']['inline_keyboard'];
-                            $i = 0;
-                            $e = count($inline_keyboard);
-                            $start = 0;
-                            for ($i = $start; $i < $e; $i++) {
-                                $k = $inline_keyboard[$i];
-
-                                $tx1 = $tx2 = $cx1 = $cx2 = null;
-
-                                foreach ($k as $callback) {
-                                    $tx = $callback['text'];
-                                    $callback_tx = $callback['callback_data'];
-
-                                    if (text_starts_with($callback_tx, 'adminoffpanel_category_show_')) {
-                                        $p = str_replace('adminoffpanel_category_show_', '', $callback_tx);
-                                        $cx1 = 'adminoffpanel_category_show_' . $p;
-                                        $tx1 = $callback['text'];
-                                    } elseif (text_starts_with($callback_tx, 'adminoffpanel_category_status_')) {
-                                        $status_id = str_replace('adminoffpanel_category_status_', '', $callback_tx);
-                                        $infobut = ($status_id == $id) ? off($of) : $tx;
-                                        $cx2 = 'adminoffpanel_category_status_' . $status_id;
-                                        $tx2 = $infobut;
-                                    }
-                                }
-
-                                if ($cx1 !== null || $cx2 !== null) {
-                                    $buttons = [];
-                                    if ($cx1 !== null) $buttons[] = ['text' => $tx1, 'callback_data' => $cx1];
-                                    if ($cx2 !== null) $buttons[] = ['text' => $tx2, 'callback_data' => $cx2];
-                                    $x[] = $buttons;
-                                } else {
-                                    $x[] = $inline_keyboard[$i];
-                                }
-                            }
-
-                            $bot->edit_keyboard($fid, $message_id, ['inline_keyboard' => $x]);
-                            break;
-                        default:
-                            alert_admin(['none']);
-                            break;
+            $type_2 = $ex['1'] ?? '';
+            switch ($type . '_' . $type_2) {
+                case 'category_show':
+                    $id = $ex['2'];
+                    if ($db->has('categories', ['category_id' => $id])) {
+                        status_panel_edit('category', $id, 0);
+                    } elseif ($db->has('products', ['category_id' => $id])) {
+                        status_panel_edit('product', $id, 0);
+                    } else {
+                        alert_user(['not_found']);
+                        break;
                     }
+                    alert_admin(['none']);
                     break;
-                case 'product':
-                    $type_2 = $ex['1'];
-                    switch ($type_2) {
-                        case 'page':
-                            $depth = $ex['2'];
-                            $now = $ex['3'];
-
-                            $result = get_products(['inline', 'offset' => $now, 'status' => 1], $depth);
-                            $c = $db->count('products', ['category_id' => $depth]);
-                            edk_admin(['product_status', $result, $c, $depth, $now]);
-                            alert_admin(['none']);
-                            break;
-                        case 'status':
-                            $id = $ex['2'];
-
-                            $get = $db->get('products', 'status', ['id' => $id]);
-                            if ($get == 1) {
-                                $of = 0;
-                                alert_admin(['status_off']);
-                            } else {
-                                $of = 1;
-                                alert_admin(['status_on']);
-                            }
-                            $db->update('products', ['status' => $of], ['id' => $id]);
-
-                            $inline_keyboard = $callback_query['message']['reply_markup']['inline_keyboard'];
-                            $i = 0;
-                            $e = count($inline_keyboard);
-                            $start = 0;
-                            for ($i = $start; $i < $e; $i++) {
-                                $k = $inline_keyboard[$i];
-
-                                $tx1 = $tx2 = $cx1 = $cx2 = null;
-
-                                foreach ($k as $callback) {
-                                    $tx = $callback['text'];
-                                    $callback_tx = $callback['callback_data'];
-
-                                    if ($callback_tx == 'fyk') {
-                                        $cx1 = 'fyk';
-                                        $tx1 = $callback['text'];
-                                    } elseif (text_starts_with($callback_tx, 'adminoffpanel_product_status_')) {
-                                        $status_id = str_replace('adminoffpanel_product_status_', '', $callback_tx);
-                                        $infobut = ($status_id == $id) ? off($of) : $tx;
-                                        $cx2 = 'adminoffpanel_product_status_' . $status_id;
-                                        $tx2 = $infobut;
-                                    }
-                                }
-
-                                if ($cx1 !== null || $cx2 !== null) {
-                                    $buttons = [];
-                                    if ($cx1 !== null) $buttons[] = ['text' => $tx1, 'callback_data' => $cx1];
-                                    if ($cx2 !== null) $buttons[] = ['text' => $tx2, 'callback_data' => $cx2];
-                                    $x[] = $buttons;
-                                } else {
-                                    $x[] = $inline_keyboard[$i];
-                                }
-                            }
-
-                            $bot->edit_keyboard($fid, $message_id, ['inline_keyboard' => $x]);
-                            break;
+                case 'category_page':
+                case 'product_page':
+                    status_panel_edit($type, $ex['2'], (int) $ex['3']);
+                    alert_admin(['none']);
+                    break;
+                case 'category_back':
+                    $categoryResult = $db->get('categories', ['id', 'category_id'], ['id' => $ex['2']]);
+                    if ($categoryResult) {
+                        status_panel_edit('category', $categoryResult['category_id'], category_list_offset($categoryResult));
+                    } else {
+                        alert_user(['not_found']);
+                        break;
                     }
+                    alert_admin(['none']);
+                    break;
+                case 'category_status':
+                case 'product_status':
+                    $table = $type == 'category' ? 'categories' : 'products';
+                    $id = $ex['2'];
+                    $row = $db->get($table, ['status', 'category_id'], ['id' => $id]);
+                    if (!$row) {
+                        alert_user(['not_found']);
+                        break;
+                    }
+                    $of = $row['status'] == 1 ? 0 : 1;
+                    $db->update($table, ['status' => $of], ['id' => $id]);
+                    alert_admin([$of ? 'status_on' : 'status_off']);
+                    # a button made before this update has no parent/page: draw the first page of the parent list
+                    status_panel_edit($type, $ex['3'] ?? $row['category_id'], (int) ($ex['4'] ?? 0));
+                    break;
+                default:
+                    alert_admin(['none']);
+                    break;
             }
             break;
         case text_starts_with($data, 'ch_detail_'):
@@ -1912,11 +1755,12 @@ function admin_data_step()
                         $name = null;
                     }
                 }else{
-                    $g = $bot->bot('GetChat', ['chat_id' => $ch_val]);
-                    if ($g['result']['type'] == 'channel') {
-                        $name = $g['result']['title'];
-                    } else {
-                        $name = $g['result']['first_name'];
+                    # "chat_id:topic_id" = a topic of a group
+                    [$tg_chat, $tg_thread] = chat_target($ch_val);
+                    $g = $bot->bot('GetChat', ['chat_id' => $tg_chat]);
+                    $name = $g['result']['title'] ?? $g['result']['first_name'] ?? null;
+                    if ($name !== null && $tg_thread) {
+                        $name .= $media_admin->atext('topic_suffix', $tg_thread);
                     }
                 }
             }
@@ -1945,90 +1789,172 @@ function admin_data_step()
             break;
 
         case 'ch_lock':
-            $lock_val = get_option('channel_lock', 0);
-            $lock_arr = ($lock_val && $lock_val != '0') ? (json_decode($lock_val, true) ?: []) : [];
+            admin_step('ch_idle');
+            $lock_arr = lock_channels();
             edt_admin(['ch_lock_panel', $lock_arr], ['channel_lock_panel', $lock_arr]);
             alert_admin(['none']);
             break;
 
         case text_starts_with($data, 'ch_lock_del_'):
-            $username = str_replace('ch_lock_del_', '', $data);
-            $lock_val = get_option('channel_lock', 0);
-            $lock_arr = ($lock_val && $lock_val != '0') ? (json_decode($lock_val, true) ?: []) : [];
-            $lock_arr = array_values(array_filter($lock_arr, fn($ch) => $ch !== $username));
-            update_option('channel_lock', json_encode($lock_arr));
+            lock_remove(str_replace('ch_lock_del_', '', $data));
+            $lock_arr = lock_channels();
             edt_admin(['ch_lock_panel', $lock_arr], ['channel_lock_panel', $lock_arr]);
             alert_admin(['ch_deleted']);
             break;
 
         case 'ch_lock_add':
             admin_data(['step' => 'ch_lock_set', 'data[JSON]' => ['msgid' => $message_id]]);
-            edt_admin(['ch_lock_add_prompt'], ['ch_cancel_lock']);
+            edt_admin(['ch_lock_add_prompt'], ['ch_lock_add_kb']);
+            alert_admin(['none']);
+            break;
+
+        case 'ch_lock_pickgroup':
+            check_allow('channels');
+            edt_admin(['ch_lock_pick'], ['ch_lock_pick_kb', group_list()]);
+            alert_admin(['none']);
+            break;
+
+        case text_starts_with($data, 'ch_lock_pick_'):
+            check_allow('channels');
+            $candidate = lock_candidate(str_replace('ch_lock_pick_', '', $data));
+            if ($candidate['ok']) {
+                lock_continue($candidate, $message_id);
+                alert_admin(['none']);
+            } else {
+                alert_admin([$candidate['error']], true);
+            }
+            break;
+
+        case 'ch_lock_linkauto':
+            check_allow('channels');
+            $link_data = json_decode($admin['data'], true);
+            if ($admin['step'] == 'ch_lock_link' && !empty($link_data['chat']['id'])) {
+                $r = $bot->bot('createChatInviteLink', ['chat_id' => $link_data['chat']['id'], 'name' => 'forced-join']);
+                $link = $r['result']['invite_link'] ?? null;
+                if ($link) {
+                    $link_data['link'] = $link;
+                    admin_data(['data[JSON]' => $link_data]);
+                    edt_admin(['ch_lock_link_confirm', $link_data['chat']['title'], $link], ['ch_lock_link_confirm_kb']);
+                    alert_admin(['none']);
+                } else {
+                    alert_admin(['error_lock_autolink', (string) ($r['desc'] ?? '')], true);
+                }
+            } else {
+                alert_admin(['none']);
+            }
+            break;
+
+        case 'ch_lock_linkok':
+            check_allow('channels');
+            $link_data = json_decode($admin['data'], true);
+            if ($admin['step'] == 'ch_lock_link' && !empty($link_data['chat']['id']) && !empty($link_data['link'])) {
+                lock_add_entry($link_data['chat'], $link_data['link']);
+                admin_step('ch_idle');
+                $lock_arr = lock_channels();
+                edt_admin(['ch_lock_panel', $lock_arr], ['channel_lock_panel', $lock_arr]);
+                alert_admin(['ch_saved']);
+            } else {
+                alert_admin(['none']);
+            }
+            break;
+
+        case 'sendall_stats_close':
+            check_allow('sendall');
+            $bot->delete_msg($fid, $message_id);
+            alert_admin(['none']);
+            break;
+
+        case text_starts_with($data, 'sendall_audience_'):
+            check_allow('sendall');
+            $draft = json_decode($admin['data'], true) ?: [];
+            if ($astep !== 'sendall_audience' || ($draft['msgid'] ?? null) !== $message_id) {
+                alert_admin(['none']);
+                break;
+            }
+
+            if ($data === 'sendall_audience_stats') {
+                alert_admin(['none']);
+                show_broadcast_audience_stats($draft['audience']);
+                break;
+            }
+
+            $picker = ['user_id' => $fid, 'step' => 'sendall_audience', 'data' => $admin['data']];
+            if ($data === 'sendall_audience_cancel') {
+                if ($db->update('admins', ['step' => 'sendall', 'data' => 'none'], $picker)->rowCount()) {
+                    $bot->delete_msg($fid, $message_id);
+                    show_broadcast_panel();
+                }
+            } elseif ($data === 'sendall_audience_next') {
+                if (!isset(broadcast_filter_options()['activity'][$draft['audience']['activity'] ?? ''])) {
+                    alert_admin(['sendall_activity_required'], true);
+                    break;
+                }
+                if (broadcast_recipient_query($draft['audience'], null, 1)->fetchColumn() === false) {
+                    alert_admin(['sendall_audience_empty'], true);
+                    show_broadcast_audience($draft, $message_id);
+                    break;
+                }
+                if ($db->update('admins', ['step' => $draft['mode'], 'data[JSON]' => ['audience' => $draft['audience']]], $picker)->rowCount()) {
+                    $bot->delete_msg($fid, $message_id);
+                    prompt_broadcast_content($draft);
+                }
+            } else {
+                [, , $filter, $value] = explode('_', $data, 4) + [2 => '', 3 => ''];
+                if (isset(broadcast_filter_options()[$filter][$value]) && ($draft['audience'][$filter] ?? null) !== $value) {
+                    $draft['audience'] = [$filter => $value];
+                    if ($db->update('admins', ['data[JSON]' => $draft], $picker)->rowCount()) {
+                        show_broadcast_audience($draft, $message_id);
+                    }
+                }
+            }
             alert_admin(['none']);
             break;
 
         case 'sendall_album_send':
-            $album_data = json_decode($admin['data'], true);
-            $files   = $album_data['files'] ?? [];
-            $caption = $album_data['caption'] ?? '';
-            $sendstep = $db->has('jobs', ['step[!]' => "none"]);
-            if ($sendstep) {
-                admin_step('sendall');
-                $bot->edit_text($fid, $message_id, $media_admin->atext('sendall_6'), ['inline_keyboard' => []]);
-            } elseif (count($files) >= 2) {
-                $data_send = ['step' => 'sendall', 'info[JSON]' => ['send' => 'sendmediagroup', 'files' => $files, 'caption' => $caption], 'user' => '0', 'admin' => $fid];
-                $db->insert('jobs', $data_send);
-                admin_step('sendall');
-                admin_data(['data' => 'none']);
-                $bot->edit_text($fid, $message_id, $media_admin->atext('sendall_album_added', count($files)), ['inline_keyboard' => []]);
-                sm_admin(['sendall_5'], ['send_panel']);
-            } elseif (!empty($files)) {
-                $f = $files[0];
-                $data_send = ['step' => 'sendall', 'info[JSON]' => ['send' => 'sendphoto', 'file_id' => $f['file_id'], 'type_file' => 'photo', 'caption' => $caption], 'user' => '0', 'admin' => $fid];
-                $db->insert('jobs', $data_send);
-                admin_step('sendall');
-                admin_data(['data' => 'none']);
-                $bot->edit_text($fid, $message_id, $media_admin->atext('sendall_photo_added'), ['inline_keyboard' => []]);
-                sm_admin(['sendall_5'], ['send_panel']);
-            }
-            alert_admin(['none']);
-            break;
-
         case 'sendall_album_cancel':
-            admin_data(['step' => 'sendall_2', 'data' => 'none']);
-            $bot->edit_text($fid, $message_id, $media_admin->atext('sendall_album_cancelled'), ['inline_keyboard' => []]);
-            sm_admin(['sendall_2'], ['back_panel_all']);
-            alert_admin(['none']);
-            break;
-
         case 'sendall_fwd_album_send':
-            $album_data = json_decode($admin['data'], true);
-            $message_ids = $album_data['message_ids'] ?? [];
-            $from_chat = $album_data['from_chat'] ?? $fid;
-            $sendstep = $db->has('jobs', ['step[!]' => "none"]);
-            if ($sendstep) {
-                admin_step('sendall');
-                $bot->edit_text($fid, $message_id, $media_admin->atext('sendall_6'), ['inline_keyboard' => []]);
-            } elseif (!empty($message_ids)) {
-                $data_send = ['step' => 'fwd', 'info[JSON]' => ['message_ids' => $message_ids, 'from_chat' => $from_chat], 'user' => '0', 'admin' => $fid];
-                $db->insert('jobs', $data_send);
-                admin_step('sendall');
-                admin_data(['data' => 'none']);
-                $bot->edit_text($fid, $message_id, $media_admin->atext('sendall_fwd_album_added', count($message_ids)), ['inline_keyboard' => []]);
-                sm_admin(['sendall_5'], ['send_panel']);
+        case 'sendall_fwd_album_cancel':
+            check_allow('sendall');
+            $forward = text_starts_with($data, 'sendall_fwd_');
+            $album = json_decode($admin['data'], true) ?: [];
+            if ($astep !== ($forward ? 'sendall_fwd_album' : 'sendall_album') || ($album['msgid'] ?? null) !== $message_id) {
+                alert_admin(['none']);
+                break;
+            }
+
+            $audience = $album['audience'] ?? [];
+            if ($data === 'sendall_album_cancel' || $data === 'sendall_fwd_album_cancel') {
+                $mode = $forward ? 'sendall_3' : 'sendall_2';
+                admin_data(['step' => $mode, 'data[JSON]' => ['audience' => $audience]]);
+                edt_admin(['sendall_album_cancelled'], null, $message_id);
+                prompt_broadcast_content(['mode' => $mode, 'audience' => $audience]);
+            } else {
+                if ($forward) {
+                    $info = ['message_ids' => $album['message_ids'], 'from_chat' => $album['from_chat']];
+                    $confirmation = ['sendall_fwd_album_added', count($album['message_ids'])];
+                } elseif (count($album['files']) > 1) {
+                    $info = ['send' => 'sendmediagroup', 'files' => $album['files'], 'caption' => $album['caption']];
+                    $confirmation = ['sendall_album_added', count($album['files'])];
+                } else {
+                    $file = $album['files'][0];
+                    $info = ['send' => 'sendphoto', 'file_id' => $file['file_id'], 'type_file' => 'photo',
+                        'content' => $file['content'] ?? ['caption' => $album['caption']]];
+                    $confirmation = ['sendall_photo_added'];
+                }
+
+                $result = queue_broadcast($forward ? 'fwd' : 'sendall', $info, $audience);
+                if ($result === 'sendall_5') {
+                    edt_admin($confirmation, null, $message_id);
+                } else {
+                    $bot->delete_msg($fid, $message_id);
+                }
+                sm_admin([$result], ['send_panel']);
             }
             alert_admin(['none']);
             break;
 
-        case 'sendall_fwd_album_cancel':
-            admin_data(['step' => 'sendall_3', 'data' => 'none']);
-            $bot->edit_text($fid, $message_id, $media_admin->atext('sendall_album_cancelled'), ['inline_keyboard' => []]);
-            sm_admin(['sendall_3'], ['back_panel_all']);
-            alert_admin(['none']);
-            break;
-
-        // ── Sendall status/control ─────────────────────────────────────────────────
         case 'sendall_preview':
+            check_allow('sendall');
             $job = $db->get('jobs', '*', ['step[!]' => 'none']);
             if ($job) {
                 sendallmsg($fid, $job);
@@ -2039,23 +1965,27 @@ function admin_data_step()
             break;
 
         case 'sendall_pause':
+            check_allow('sendall');
             $db->update('jobs', ['paused' => 1], ['step[!]' => 'none']);
             render_sendall_status($message_id);
             alert_admin(['sendall_paused']);
             break;
 
         case 'sendall_resume':
+            check_allow('sendall');
             $db->update('jobs', ['paused' => 0], ['step[!]' => 'none']);
             render_sendall_status($message_id);
             alert_admin(['sendall_resumed']);
             break;
 
         case 'sendall_status_refresh':
+            check_allow('sendall');
             render_sendall_status($message_id);
             alert_admin(['none']);
             break;
 
         case 'sendall_full_cancel':
+            check_allow('sendall');
             $db->update('jobs', ['step' => 'none', 'paused' => 0], ['step[!]' => 'none']);
             render_sendall_status($message_id);
             alert_admin(['sendall_cancelled']);

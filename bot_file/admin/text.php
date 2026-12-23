@@ -13,12 +13,7 @@ function admin_text()
             sm_admin(['start_panel'], ['home', $access]);
             break;
         case $key_admin['stats']:
-            $number_user = number_format($db->count('users_information')) ?: 0;
-            $number_order = number_format($db->count('orders')) ?: 0;
-            $ba = ($db->sum('users_information', 'balance') > 0) ? $db->sum('users_information', 'balance') : 0;
-            $users_balance = number_format($ba) ?: 0;
-            $usd_rate = number_format((float) get_option('usd_rate', 0));
-            sm_admin(['stats', $number_user, $number_order, $users_balance, $usd_rate], ['more_stats', 0]);
+            show_admin_stats_summary();
             break;
         case $key_admin['status']:
             check_allow('status');
@@ -26,9 +21,7 @@ function admin_text()
             break;
         case $key_admin['sendall']:
             check_allow('sendall');
-            admin_step('sendall');
-            $sendstep = $db->has('jobs', ['step[!]' => "none"]);
-            ($sendstep) ? sm_admin(['sendall_1', 1], ['send_panel']) : sm_admin(['sendall_1', 0], ['send_panel']);
+            show_broadcast_panel();
             break;
         case $key_admin['userinfo']:
             check_allow('userinfo');

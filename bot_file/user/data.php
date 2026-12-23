@@ -4,6 +4,9 @@ function user_data()
 	extract($GLOBALS);
 	
 	switch ($data) {
+		case text_starts_with($data, 'quickpay_'):
+			alert_user(['wallet_top_up'], true);
+			break;
 		case 'fyk':
 			alert_user(['fyk']);
 			break;
@@ -19,9 +22,25 @@ function user_data()
 				alert_user(['not_join'], true);
 			}
 			break;
+		case 'rules_accept':
+			# stored in user_settings (no column): the time the user accepted the rules
+			set_user_setting((int) $fid, 'rules_ok', time());
+			user_set_step();
+			alert_user(['rules_accepted']);
+			edk_user(['rules_done']);
+			sm_user(['rules_accepted_msg'], ['home']);
+			break;
 		case 'support':
+			if (empty($section_status['main']['support'])) {
+				alert_user(['off_support'], true);
+				break;
+			}
+			if (max(0, (int) $user['ticket']) >= $settings['ticket']) {
+				alert_user(['pending_support'], true);
+				break;
+			}
 			alert_user(['none']);
-			user_set_data(['step' => 'poshtibani2', 'data' => 'Reply again']);
+			user_set_data(['step' => 'poshtibani2', 'data' => media_text('user.support_reply_again')]);
 			sm_user(['support'], ['back']);
 			break;
 		case text_starts_with($data, "ref_join"):
@@ -61,10 +80,15 @@ function user_data()
 
 			break;
 		case text_starts_with($data, "orderstatus_"):
-			$str = str_replace('orderstatus_', '', $data);
-			if ($db->has('orders', ['id' => $str, 'user_id' => $fid])) {
-				$res = $db->get('orders', '*', ['id' => $str, 'user_id' => $fid]);
-				alert_user(['result_order_inline', $res]);
+			$id = substr($data, strlen('orderstatus_'));
+			$order = ctype_digit($id) ? $db->get('orders', '*', ['id' => $id, 'user_id' => $fid]) : null;
+			if ($order) {
+				alert_user(['result_order_inline', $order]);
+				$messages = json_decode($order['receipt_messages'] ?? '', true) ?: [];
+				$receipt = $messages['user'] ?? [];
+				if ((string) ($receipt['chat'] ?? '') === (string) $cid && (int) ($receipt['message'] ?? 0) === (int) $message_id) {
+					order_repair_stored_user_receipt($id);
+				}
 			}
 			break;
 		case text_starts_with($data, "price_info_"):
@@ -80,7 +104,6 @@ function user_data()
 							$categoryResult = $db->get('categories', '*', ['id' => $id]);
 							if ($categoryResult) {
 								if ($db->has('categories', ['category_id' => $categoryResult['id']])) {
-									# has under
 									$result = get_category(['inline', 'offset' => 0], $categoryResult['id']);
 									if ($result) {
 										$c = $db->count('categories', ['status' => 1, 'category_id' => $categoryResult['id']]);
@@ -89,9 +112,7 @@ function user_data()
 										alert_user(['not_found']);
 									}
 								} else {
-									# go show product
 									if ($db->has('products', ['category_id' => $categoryResult['id']])) {
-										# get products
 										$result = get_products(['inline', 'offset' => 0], $categoryResult['id']);
 										if ($result) {
 
@@ -139,7 +160,6 @@ function user_data()
 									edk_user(['price_info', $result, $c, $depth, $now]);
 								} else {
 
-									# has under
 									$result = get_category(['inline', 'offset' => 0], $categoryResult['category_id']);
 									if ($result) {
 										$c = $db->count('categories', ['status' => 1]);
@@ -154,7 +174,6 @@ function user_data()
 
 							break;
 						default:
-							# code...
 							break;
 					}
 					break;
@@ -170,26 +189,12 @@ function user_data()
 									break;
 								}
 
-								$price = product_base_price($result_product);
-
-								if ($result_product['discount']) {
-									$price = $price + (($price / 100) * $result_product['discount']);
+								$quote = order_price_quote($result_product, $user);
+								if ($quote === null) {
+									alert_user(['off_product'], true);
+									break;
 								}
-
-								if ($user['discount']) {
-									$price = $price - (($price / 100) * $user['discount']);
-								}
-								if ($price <= 0) {
-									$price = 0;
-									$price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-									$how_much = $result_product['max'];
-								} else {
-									$price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-									$how_much = $user['balance'] / $price_once;
-									if ($how_much >= $result_product['max']) {
-										$how_much = $result_product['max'];
-									}
-								}
+								['price' => $price, 'price_once' => $price_once, 'affordable' => $how_much] = $quote;
 
 								edt_user(['price_info_products', $result_product, $price, $price_once, $how_much], ['product_info', $result_product]);
 							} else {
@@ -221,6 +226,10 @@ function user_data()
 							break;
 						case 'order':
 							if ($section_status['main']['buy']) {
+								if (rules_gate()) {
+									alert_user(['none']);
+									break;
+								}
 							$name_e = $ex['2'];
 
 							$result_product = $db->get('products', '*', ['status' => 1, 'id' => $name_e]);
@@ -257,35 +266,24 @@ function user_data()
 								
 								$userdata['category'] = $category_path;
 
-								$price = product_base_price($result_product);
-
-								if ($result_product['discount']) {
-									$price = $price + (($price / 100) * $result_product['discount']);
+								$quote = order_price_quote($result_product, $user);
+								if ($quote === null) {
+								    user_set_step();
+								    sm_user(['off_product'], ['home']);
+								    break;
 								}
-								
-								if ($user['discount']) {
-									$price = $price - (($price / 100) * $user['discount']);
-								}
-								if ($price <= 0) {
-									$price = 0;
-									$price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-									$how_much = $result_product['max'];
-								} else {
-									$price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-									$how_much = $user['balance'] / $price_once;
-									if ($how_much >= $result_product['max']) {
-										$how_much = $result_product['max'];
-									}
-								}
-								$userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once, 'pattern' => $result_product['pattern']];
+								['price' => $price, 'price_once' => $price_once, 'affordable' => $how_much, 'pricing' => $userdata['pricing']] = $quote;
+								$userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once];
 								
 								if ($result_product['type'] == 'custom_comments') {
 									user_set_data(['step' => 'buy3', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
 									sm_user(['shop4_comments', $result_product, $price, $price_once, $result_product['min'], $result_product['max']], ['back_to_before']);
 								} elseif ($result_product['min'] == 1 && $result_product['max'] == 1) {
+									$price_once = order_total(1, $price_once);
+									$userdata['product']['price_once'] = $price_once;
 									$userdata['price'] = $price_once;
 									$userdata['count'] = 1;
-									$link_text = $db->get('pattern', 'text', ['type' => $result_product['pattern']]);
+									$link_text = product_link_pattern($result_product)['text'];
 									user_set_data(['step' => 'buy5', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
 									sm_user(['shop4_direct_link', $result_product, $price, $price_once, $link_text], ['back_to_before']);
 								} else {
@@ -302,7 +300,6 @@ function user_data()
 					}
 					break;
 				default:
-					# code...
 					break;
 			}
 			break;
@@ -326,7 +323,7 @@ function user_data()
 
 				$result = $db->select('payment_gateways', '*', ['status' => 1, 'type' => $paymentType]);
 
-				edt_user(['payment_text', $user, $code, $text], ['payment_gateways', $result, $text, $domin, $code]);
+				edt_user(['payment_text', $user, $code, $text], ['payment_gateways', $result, $text, $paymentType === 'IRT' ? $dominIR : $domin, $code]);
 				user_set_step();
 			}
 			break;
@@ -345,9 +342,9 @@ function user_data()
 			if ($result) {
 				$c = $db->count('transactions', ['user_id' => $fid, 'type' => 'payment']);
 				$tx = transactionslist($result);
-				edt_user(['last_payment', $tx], ['last_payment', $c,  $n, $bef, $nex]);
+				edt_rich_user(['last_payment', $tx], ['last_payment', $c,  $n, $bef, $nex]);
 			} else {
-				edt_user(['not_payment']);
+				edt_rich_user(['not_payment']);
 			}
 
 			break;
@@ -361,19 +358,34 @@ function user_data()
 			if ($result) {
 				$c = $db->count('orders', ['user_id' => $fid]);
 				$tx = orderlist($result);
-				edt_user(['last_order', $tx], ['last_order', $c,  $n, $bef, $nex]);
+				edt_rich_user(['last_order', $tx], ['last_order', $c,  $n, $bef, $nex]);
 			} else {
-				edt_user(['not_order']);
+				edt_rich_user(['not_order']);
 			}
 			break;
 		case text_starts_with($data, "send_receipt_"):
-			$amount = str_replace('send_receipt_', '', $data);
-			user_set_data(['step' => 'payment_offline_2', 'data' => $amount]);
+			if ($user['step'] !== 'payment_offline_1') {
+				alert_user(['none']);
+				break;
+			}
+			[, , $amount, $bank_amount] = array_pad(explode('_', $data, 4), 4, null);
+			$amount = parse_amount($amount ?? '');
+			$bank_amount = parse_amount($bank_amount ?? '', false);
+			if ($amount === null || $amount < $settings['min_deposit'] || $amount > $settings['max_deposit']) {
+				alert_user(['amount_deposit_wrong', $settings['min_deposit'], $settings['max_deposit']], true);
+				break;
+			}
+			if (require_payment_card_verification($user, !empty($section_status['payment']['offline_verify']), $amount)) {
+				alert_user(['none']);
+				break;
+			}
+			$quote = $bank_amount === null ? $amount : js(['amount' => $amount, 'bank_amount' => $bank_amount]);
+			user_set_data(['step' => 'payment_offline_2', 'data' => $quote]);
+			alert_user(['none']);
 			$bot->delete_msg($fid, $message_id);
-			sm_user(['send_receipt_photo',$amount], ['back']);
+			sm_user(['send_receipt_photo', $amount, $bank_amount], ['back']);
 			break;
 		default:
-			# code...
 			break;
 	}
 }

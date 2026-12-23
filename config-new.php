@@ -20,7 +20,6 @@ define('localhost', 'localhost');
 define('db_name', '*DBNAME*');
 define('db_username', '*DBUSERNAME*');
 define('db_password', '*DBPASSWORD*');
-//------------Dont Edit-----------------//
 //------------دست نزنید-----------------//
 date_default_timezone_set("Asia/Tehran");
 define('prefix', '*PERFIX*');
@@ -38,5 +37,6 @@ if (debug) {
 }
 ini_set('log_errors', TRUE);
 ini_set('error_log', ROOTPATH . '/errors.log');
-//------------Dont Edit-----------------//
+define('WEBHOOK_MODE', 'curl');
+define('RUNTIME_PERF', false);
 //------------دست نزنید-----------------//

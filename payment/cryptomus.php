@@ -1,11 +1,10 @@
 <?php
 
-define('CRYPTOMUS_PAYMENT_URL', 'https://api.cryptomus.com/v1/payment');     // Create payment
-define('CRYPTOMUS_INFO_URL', 'https://api.cryptomus.com/v1/payment/info');   // Get payment info
+define('CRYPTOMUS_PAYMENT_URL', 'https://api.cryptomus.com/v1/payment');
+define('CRYPTOMUS_INFO_URL', 'https://api.cryptomus.com/v1/payment/info');
 
 $paymentEn = 'cryptomus';
-$paymentFa = 'cryptomus';
-$base_url = 'https://' . $domin . '/payment/show.php?NOK&idbot=' . $idbot;
+$base_url = payment_fail_url('error');
 
 if ($type === 'get') {
 
@@ -16,11 +15,11 @@ if ($type === 'get') {
             $cryptomus_key  = $ex[0] ?? '';
             $cryptomus_ipn  = $ex[1] ?? '';
 
-            $dollar_price = get_option('usd_rate', 1);
-            $dollar_price = (is_numeric($dollar_price) && $dollar_price > 0) ? $dollar_price : 1;
-            $amount = $amount / $dollar_price;
-
-            $amount = (string) round_up($amount, '-0.01');
+            $amount = toman_to_usd($amount);
+            if ($amount === null) {
+                sm_channel('channel_errors', ['error_getway_get', $paymentEn, 'Invalid payment amount']);
+                redirect($base_url);
+            }
             $decode_data['price_amount'] = $amount;
 
             $life = 12 * 60 * 60;
@@ -29,14 +28,14 @@ if ($type === 'get') {
                 'amount' => $amount,
                 'currency' => 'USD',
                 'order_id' => $code,
-                'url_return' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back',
-                'url_success' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=OK',
-                'url_callback' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back',
+                'url_return' => payment_url($domin, $paymentEn, $code, 'back'),
+                'url_success' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'OK']),
+                'url_callback' => payment_url($domin, $paymentEn, $code, 'back'),
                 'lifetime' => $life,
                 'accuracy_payment_percent ' => 5,
-                'success_invoice_url  ' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=OK',
-                'fail_invoice_url  ' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=NOK',
-                'redirect_to_invoice  ' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back',
+                'success_invoice_url  ' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'OK']),
+                'fail_invoice_url  ' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'NOK']),
+                'redirect_to_invoice  ' => payment_url($domin, $paymentEn, $code, 'back'),
                 'is_payment_multiple' => false,
                 'is_refresh' => true
             ];
@@ -49,7 +48,6 @@ if ($type === 'get') {
 
             if ($result['error']) {
                 sm_channel('channel_errors', ['curl_payment_error', $paymentEn, $result['error']]);
-                $base_url .= '&msg=' . $media->text('error', $paymentEn);
 
                 redirect($base_url);
             } else {
@@ -73,7 +71,6 @@ if ($type === 'get') {
                 } else {
                     $msg = $response['errors']['message'] ?? 'Invalid gateway response';
                     sm_channel('channel_errors', ['error_getway_get', $paymentEn, $msg]);
-                    $base_url .= '&msg=' . $media->text('error', $paymentEn);
 
                     redirect($base_url);
                 }
@@ -81,8 +78,22 @@ if ($type === 'get') {
             break;
 
         case 3:
-            $base_url .= '&msg=' . $media->text('error_getway', $paymentEn);
-            redirect($base_url);
+            if ($payment['getway'] == $paymentEn) {
+                $ex = explode('|', $result_payment['code'], 2);
+                $params = ['uuid' => $payment['tracking_code'], 'order_id' => (string) $payment['id']];
+                $sign = md5(base64_encode(json_encode($params)) . ($ex[1] ?? ''));
+
+                $result = sendCurlRequest(CRYPTOMUS_INFO_URL, $params, $ex[0] ?? '', $sign);
+                $response = is_array($result['response'] ?? null) ? $result['response'] : [];
+                $responseResult = is_array($response['result'] ?? null) ? $response['result'] : [];
+                if (($response['state'] ?? null) == 0 && !empty($responseResult['url'])) {
+                    redirect_payment($responseResult['url']);
+                } else {
+                    redirect($base_url);
+                }
+            } else {
+                redirect(payment_fail_url('gateway'));
+            }
             break;
 
         default:
@@ -137,7 +148,6 @@ if ($type === 'get') {
                             }
                             break;
                         case 'wrong_amount':
-                            // کاربر مبلغ کمتر پرداخت کرده — رد می‌شود
                             break;
                         default:
                             $check_array = ['process', 'confirm_check', 'check', 'wrong_amount_waiting', 'locked'];
@@ -187,7 +197,6 @@ if ($type === 'get') {
                                 }
                                 break;
                             case 'wrong_amount':
-                                // کاربر مبلغ کمتر پرداخت کرده — رد می‌شود
                                 break;
                             default:
                                 $check_array = ['process', 'confirm_check', 'check', 'wrong_amount_waiting', 'locked'];
@@ -203,23 +212,33 @@ if ($type === 'get') {
     }
 }
 
-/**
- * Function to handle cURL requests
- */
 function sendCurlRequest($url, $data, $key, $sign)
 {
     $ch = curl_init($url);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        "merchant: " . $key,
-        "sign: " . $sign,
-        "Content-Type: application/json"
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_HTTPHEADER => [
+            'Accept: application/json',
+            'Content-Type: application/json',
+            'merchant: ' . $key,
+            'sign: ' . $sign,
+        ],
+        CURLOPT_POSTFIELDS => json_encode($data),
     ]);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
     $result = curl_exec($ch);
     $err = curl_error($ch);
+    $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    return ['response' => json_decode($result, true), 'error' => $err];
+    return [
+        'response' => is_string($result) ? json_decode($result, true) : null,
+        'error' => $err,
+        'http_code' => $http_code,
+    ];
 }

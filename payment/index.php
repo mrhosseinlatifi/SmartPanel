@@ -4,192 +4,13 @@ define('BASE_DIR', dirname(__DIR__));
 require_once BASE_DIR . '/config.php';
 require_once ROOTPATH . "/bot_file/function/function_tel.php";
 require_once ROOTPATH . '/include/db.php';
-require_once ROOTPATH . "/media/index.php";
+require_once ROOTPATH . '/media/index.php';
 require_once ROOTPATH . "/include/hkbot.php";
 require_once ROOTPATH . "/include/domin.php";
-
-/**
- * محاسبه کارمزد درگاه پرداخت
- * @param float $amount مبلغ اصلی
- * @param float $percent_fee درصد کارمزد
- * @param float $max_fee حداکثر کارمزد (0 = بدون محدودیت)
- * @return float کارمزد محاسبه شده
- */
-function calculateGatewayCommission($amount, $percent_fee, $max_fee = 0)
-{
-  if ($percent_fee <= 0) {
-    return 0;
-  }
-
-  $commission = ($amount * $percent_fee) / 100;
-
-  if ($max_fee > 0 && $commission > $max_fee) {
-    $commission = $max_fee;
-  }
-
-  return $commission;
-}
-
-function calculateGatewayAmount($amount, $gatewayType, $percent_fee, $max_fee = 0)
-{
-  $chargedAmount = (float) $amount + calculateGatewayCommission($amount, $percent_fee, $max_fee);
-
-  if (isIranianGatewayType($gatewayType)) {
-    return normalizeIrtAmount($chargedAmount);
-  }
-
-  return $chargedAmount;
-}
-
-function isIranianGatewayType($gatewayType)
-{
-  $gatewayType = strtolower(trim((string) $gatewayType));
-
-  return !in_array($gatewayType, ['crypto', 'usd', 'usdt'], true);
-}
-
-function normalizeIrtAmount($amount)
-{
-  return (int) floor(round((float) $amount, 6));
-}
-
-function markPaymentAsSuccessful($transactionId, $trackingCode, $paymentGateway)
-{
-    global $db;
-
-    $transactionId = (int) $transactionId;
-    $trackingCode = trim((string) $trackingCode);
-    $paymentGateway = trim((string) $paymentGateway);
-
-    // Validate input
-    if (
-        $transactionId <= 0 ||
-        $trackingCode === '' ||
-        $trackingCode === '0' ||
-        $paymentGateway === ''
-    ) {
-        return false;
-    }
-
-    // Unique MySQL advisory lock for this payment
-    // MySQL GET_LOCK() limits names to 64 characters, so use md5 (32 hex chars)
-    $lockName = 'payment_tracking_' . hash(
-        'md5',
-        $paymentGateway . ':' . $trackingCode
-    );
-
-    /*
-     * Acquire lock
-     */
-    $lockStatement = null;
-
-    try {
-        $lockStatement = $db->query(
-            'SELECT GET_LOCK(:lock_name, 5)',
-            [
-                ':lock_name' => $lockName
-            ]
-        );
-
-        if (!$lockStatement) {
-            return false;
-        }
-
-        $lockResult = $lockStatement->fetchColumn();
-
-        // Important: completely close the result before another query
-        $lockStatement->closeCursor();
-        $lockStatement = null;
-
-        if ((int) $lockResult !== 1) {
-            return false;
-        }
-
-        /*
-         * Check whether this tracking code is already
-         * registered for another payment transaction.
-         */
-        $alreadyUsed = $db->has('transactions', [
-            'tracking_code' => $trackingCode,
-            'type' => 'payment',
-            'getway' => $paymentGateway,
-            'id[!]' => $transactionId,
-        ]);
-
-        if ($alreadyUsed) {
-
-            /*
-             * Another transaction already owns this tracking code.
-             * Reset current pending transaction.
-             */
-            $db->update(
-                'transactions',
-                [
-                    'status' => 0
-                ],
-                [
-                    'id' => $transactionId,
-                    'type' => 'payment',
-                    'status' => 3,
-                ]
-            );
-
-            return false;
-        }
-
-        /*
-         * Mark current transaction as successful.
-         *
-         * status 3 = pending
-         * status 1 = successful
-         */
-        $statement = $db->update(
-            'transactions',
-            [
-                'status' => 1,
-                'tracking_code' => $trackingCode,
-                'getway' => $paymentGateway,
-                'type' => 'payment',
-            ],
-            [
-                'id' => $transactionId,
-                'status' => 3,
-            ]
-        );
-
-        return $statement && $statement->rowCount() > 0;
-
-    } finally {
-
-        /*
-         * Release MySQL advisory lock.
-         *
-         * The result must also be consumed/closed,
-         * otherwise the same unbuffered-query problem can happen.
-         */
-        try {
-            $releaseStatement = $db->query(
-                'SELECT RELEASE_LOCK(:lock_name)',
-                [
-                    ':lock_name' => $lockName
-                ]
-            );
-
-            if ($releaseStatement) {
-                $releaseStatement->fetchColumn();
-                $releaseStatement->closeCursor();
-            }
-        } catch (Throwable $e) {
-            /*
-             * Do not replace the original payment exception
-             * with a RELEASE_LOCK exception.
-             */
-        }
-    }
-}
+require_once __DIR__ . '/view.php';
 
 $bot = new hkbot(Token);
-$getBotInfo = $bot->bot('getMe');
+$getBotInfo = $bot->me();
 $numberId = $getBotInfo['result']['id'];
 $idbot = $getBotInfo['result']['username'];
 
@@ -207,8 +28,7 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
     'zibal',
   ];
   if (!in_array($gatewayFile, $allowedPaymentFiles, true)) {
-    http_response_code(404);
-    exit;
+    payment_fail_page('invalid', 404);
   }
   $result_payment = $db->get('payment_gateways', '*', ['file' => $gatewayFile]);
   if ($result_payment) {
@@ -226,18 +46,24 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
       if ($country == 'iran') {
         if (isset($_GET['code']) && ctype_digit((string) $_GET['code'])) {
           if (isset($_GET['action']) && $_GET['action']) {
+            if (!payment_link_valid($gatewayFile, $_GET['code'], (string) $_GET['action'], $_GET['sig'] ?? '')) {
+              payment_fail_page('invalid', 403);
+            }
             switch ($_GET['action']) {
               case 'get':
                 $code = $_GET['code'];
                 $payment = $db->get('transactions', '*', ['id' => $code, 'type' => 'payment', 'status' => [2, 3]]);
                 if (!$payment) {
-                  echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('time_payment_end', $result_payment['file']) . "</h1>";
+                  payment_fail_page('time');
                   exit;
                 }
                 $fid = $payment['user_id'];
                 $user = $db->get('users_information', '*', ['user_id' => $fid]);
+                if (!$user) {
+                  payment_fail_page('time');
+                }
                 $original_amount = $payment['amount'];
-                $number = $user['number'];
+                $number = user_phone_verified($user) ? $user['number'] : '';
                 $step = $payment['status'];
                 $date = $payment['date'];
                 $name = $bot->getChatMember($fid)['user']['first_name'];
@@ -248,21 +74,37 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
                 $gateway_data = is_array($gateway_data) ? $gateway_data : [];
                 $percent_fee = isset($gateway_data['percent_fee']) ? floatval($gateway_data['percent_fee']) : 0;
                 $max_fee = isset($gateway_data['max_fee']) ? floatval($gateway_data['max_fee']) : 0;
-                $amount = calculateGatewayAmount($original_amount, $result_payment['type'], $percent_fee, $max_fee);
-                $decode_data['charged_amount'] = $amount;
-                $db->update('transactions', ['data[JSON]' => $decode_data], ['id' => $code, 'status' => [2, 3]]);
+                $amount = $decode_data['charged_amount'] ?? null;
+                if ((int) $step === 2) {
+                  $amount = calculateGatewayAmount($original_amount, $result_payment['type'], $percent_fee, $max_fee);
+                  $decode_data['charged_amount'] = $amount;
+                }
 
                 if ($date + $ttl >= time()) {
 
                   if (!$user['block']) {
+                    if ((int) $step === 2 && in_array($gatewayFile, ['aqayepardakht', 'zarinpal', 'zibal', 'bitpay'], true)) {
+                      if (user_needs_phone_verification($user, !empty($section_status['payment']['number']))) {
+                        payment_fail_page('phone');
+                      }
+                      if (
+                        !check_daily_payment_limit($fid, $original_amount, $user['payment_card'])['allowed']
+                        || (!empty($section_status['payment']['verify_card']) && normalize_payment_card($user['payment_card']) === null && $original_amount >= $settings['min_kyc'])
+                      ) {
+                        payment_fail_page('card_required');
+                      }
+                    }
+                    if ((int) $step === 2 && in_array($gatewayFile, ['aqayepardakht', 'zarinpal'], true)) {
+                      $selected_payment_card = select_gateway_payment_card(user_payment_cards($user), $gatewayFile, (int) $code);
+                    }
                     $type = 'get';
                     include ROOTPATH . '/payment/' . $result_payment['file'] . '.php';
                   } else {
-                    echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('time_payment_end', $result_payment['file']) . "</h1>";
+                    payment_fail_page('time');
                   }
                 } else {
                   $db->update('transactions', ['status' => 0], ['id' => $code, 'type' => 'payment', 'status' => [2, 3]]);
-                  echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('time_payment_end', $result_payment['file']) . "</h1>";
+                  payment_fail_page('time');
                 }
 
                 break;
@@ -272,7 +114,7 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
                 $card = null;
                 $payment = $db->get('transactions', '*', ['id' => $code, 'type' => 'payment', 'status' => [1, 3]]);
                 if (!$payment) {
-                  echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('time_payment_end', $result_payment['file']) . "</h1>";
+                  payment_fail_page('time');
                   exit;
                 }
                 if ($payment['status'] == 1) {
@@ -282,7 +124,10 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
                 $fid = $payment['user_id'];
                 $user = $db->get('users_information', '*', ['user_id' => $fid]);
                 $original_amount = $payment['amount'];
-                $number = $user['number'];
+                if (!$user) {
+                  payment_fail_page('time');
+                }
+                $number = user_phone_verified($user) ? $user['number'] : '';
                 $step = $payment['status'];
                 $date = $payment['date'];
                 $name = $bot->getChatMember($fid)['user']['first_name'];
@@ -310,96 +155,64 @@ if (isset($_GET['file']) && is_string($_GET['file']) && preg_match('/^[a-zA-Z0-9
                     $type = 'back';
                     $result_ok = false;
                     $result_ipn = false;
-                    if ($payment['getway'] == $result_payment['file']) {
+                    $payment_credit_result = null;
+                    if ($payment['getway'] != $result_payment['file']) {
+                      payment_fail_page('gateway');
+                    } else {
                       include ROOTPATH . '/payment/' . $result_payment['file'] . '.php';
                       if ($result_ok) {
-                        if ($user["referral_id"] > 0 && !text_contains($user["referral_id"], 'off') && $section_status['main']['free'] && $section_status['free']['gift_payment'] && $fid != $user["referral_id"]) {
-                          $gifi = (($original_amount * $settings['gift_payment']) / 100);
-
-                          $usResult = $db->get('users_information', '*', ['user_id' => $user["referral_id"]]);
-                          $old_balance = $usResult['balance'];
-                          $new_balance = $old_balance + $gifi;
-                          insertTransaction('gift', $user["referral_id"], $old_balance, $new_balance, $gifi, 'GiftPayment');
-
-                          $db->update('users_information', ['gift[+]' => $gifi, 'gift_payment[+]' => $gifi], ['user_id' => $user["referral_id"]]);
-                          $bot->sm($user["referral_id"], $media->text('refral_gift_payment', [$fid, $name, $original_amount, $gifi]));
+                        if (!empty($payment_credit_result['duplicate'])) {
+                          header('Location: https://' . $domin . '/payment/show.php?OK&code=' . rawurlencode((string) $tracking_code) . '&idbot=' . rawurlencode((string) $idbot));
+                          exit;
                         }
-                        if (isset($decode_data['discount'])) {
-                          $getDiscount = $db->get('gift_code', '*', ['status' => 1, 'code' => $decode_data['discount']]);
-
-                          if ($getDiscount) {
-                            $ids = json_decode($getDiscount['ids'] ?? '', true) ?: [];
-
-                            if (!in_array($fid, $ids)) {
-                              $claim = $db->update('gift_code', ['count[-]' => 1], [
-                                'id' => $getDiscount['id'],
-                                'status' => 1,
-                                'count[>]' => 0,
-                              ]);
-
-                              if ($claim && $claim->rowCount() > 0) {
-                                $fresh = $db->get('gift_code', '*', ['id' => $getDiscount['id']]);
-                                $freshIds = json_decode($fresh['ids'] ?? '', true) ?: [];
-
-                                if (in_array($fid, $freshIds)) {
-                                  $db->update('gift_code', ['count[+]' => 1], ['id' => $getDiscount['id']]);
-                                } else {
-                                  $decode = json_decode($getDiscount['amount'], true);
-
-                                  $amountDis = ($original_amount * ($decode['amount'] / 100));
-                                  if ($amountDis >= $decode['max']) {
-                                    $amountDis = $decode['max'];
-                                  }
-                                  $original_amount += $amountDis;
-
-                                  $freshIds[] = $fid;
-                                  if ($fresh['count'] <= 0) {
-                                    $db->update('gift_code', ['status' => 0, 'ids[JSON]' => $freshIds], ['id' => $getDiscount['id']]);
-                                  } else {
-                                    $db->update('gift_code', ['ids[JSON]' => $freshIds], ['id' => $getDiscount['id']]);
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                        $new = $user['balance'] + $original_amount;
-
-                        $db->update('users_information', ['balance[+]' => $original_amount, 'amount_paid[+]' => $original_amount], ['user_id' => $fid]);
+                        $user = $payment_credit_result['user'];
+                        notify_referral_commission($payment_credit_result['commission'], $name);
+                        $original_amount = $payment_credit_result['amount'];
 
                         sm_user(['ok_payment', $tracking_code, $original_amount, $user['balance'], $result_payment['name'], $settings['channel_main']], null, $fid);
                         $payment['tracking_code'] = $tracking_code;
+                        $payment['amount'] = num_db($original_amount);
                         sm_channel('channel_transaction', ['admin_ok_payment', $result_payment['file'], $name, $user, $payment, $card]);
-                        header('Location: https://' . $domin . '/payment/show.php?OK&code=' . $tracking_code . '&idbot=' . $idbot);
+                        header('Location: https://' . $domin . '/payment/show.php?OK&code=' . rawurlencode((string) $tracking_code) . '&idbot=' . rawurlencode((string) $idbot));
+                        exit;
                       } else {
-                        if ($result_ipn) {
-                          echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('payment_pending', $result_payment['file']) . "</h1>";
+                        if ($result_ipn || !empty($payment_credit_result['pending'])) {
+                          payment_view('pending', ['reason' => 'pending', 'idbot' => $idbot]);
                         } else {
                           $db->update('transactions', ['status' => 0], ['id' => $code, 'type' => 'payment', 'status' => 3]);
 
                           $bot->sm($fid, $media->text('cancel_payment', $result_payment['file']));
-                          $base_url = 'https://' . $domin . '/payment/show.php?NOK&idbot=' . $idbot . '&msg=' . $media->text('error', $paymentEn);
-                          redirect($base_url);
+                          redirect(payment_fail_url('canceled'));
                         }
                       }
                     }
                   } else {
-                    echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('time_payment_end', $result_payment['file']) . "</h1>";
+                    payment_fail_page('time');
                   }
                 } else {
                   $db->update('transactions', ['status' => 0], ['id' => $code, 'type' => 'payment', 'status' => 3]);
-                  echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('time_payment_end', $result_payment['file']) . "</h1>";
+                  payment_fail_page('time');
                 }
 
                 break;
+              default:
+                payment_fail_page('invalid');
             }
+          } else {
+            payment_fail_page('invalid');
           }
+        } else {
+          payment_fail_page('invalid');
         }
       } else {
-        echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('iran_ip', $result_payment['file']) . "</h1>";
+        payment_fail_page('iran_ip');
       }
     } else {
-      echo "<title>@$idbot</title><h1 style='text-align: center;margin-top:30px'>" . $media->text('off_dargah', $result_payment['file']) . "</h1>";
+      payment_fail_page('off');
     }
+  } else {
+    payment_fail_page('invalid', 404);
   }
+} else {
+  payment_fail_page('invalid', 400);
 }

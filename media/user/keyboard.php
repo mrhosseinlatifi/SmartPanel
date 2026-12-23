@@ -1,5 +1,4 @@
 <?php
-//---------------کیبورد------------------//
 $key['start'] = [
     '/start'
 ];
@@ -43,6 +42,7 @@ $key['share_contact'] = "✅ تایید شماره";
 $key['back'] = "🔙 منوی اصلی";
 $key['back_to_before'] = "🔙 منوی قبلی";
 $key['join_channel'] = "☑️ عضویت در کانال";
+$key['join_group'] = "☑️ عضویت در گروه";
 $key['ozv'] = "✅ عضو شدم";
 $key['payment_offline'] = "💳 کارت به کارت";
 $key['payment_online'] = "💸 پرداخت آنلاین";
@@ -61,10 +61,11 @@ $key['list_price'] = "💸 قیمت محصول";
 $key['back_price'] = "🔙 بازگشت";
 $key['cancel_order'] = "❌ لغو سفارش";
 $key['ok_order'] = "✅ تایید سفارش";
+$key['order_discount'] = "🎟 ثبت کد تخفیف";
+$key['order_discount_remove'] = "❌ حذف کد تخفیف";
 $key['ok'] = "✅ تایید میکنم";
 $key['start_bot'] = "🤖 ورود به ربات";
 $key['not_product'] = "❌ محصولی برای نمایش وجود ندارد";
-$key['status_order_inline'] = "🔍 پیگیری وضعیت سفارش";
 $key['fast_support'] = '⚡️ پاسخ سریع';
 $key['next_page'] = '➡️ صفحه بعد';
 $key['prev_page'] = '⬅️ صفحه قبل';
@@ -80,12 +81,16 @@ $key['fast_order'] = '💎 سفارش محصول 💎';
 $key['panel_admin'] = '‍• پنل مدیریت •';
 $key['ok_move_balance'] = '✅ تایید انتقال';
 $key['identity_verification'] = '🔐 احراز هویت';
-//---------------کیبورد------------------//
+$key['faq'] = ['❓ سوالات متداول', '/faq'];
+$key['rules'] = ['📜 قوانین', '/rules'];
+$key['rules_accept'] = '✅ قوانین را خوانده‌ام و می‌پذیرم';
+$key['rules_done'] = '✅ پذیرفته شد';
 trait user_keyboard
 {
     function keys($keys, $data = null)
     {
         global $key, $key_admin, $section_status, $admin, $settings, $idbot;
+        $t = [];
         switch ($keys) {
             case 'home':
                 if ($section_status['main']['free']) {
@@ -125,13 +130,17 @@ trait user_keyboard
                     ]
                 ];
                 break;
+            case 'ok_order_wallet':
             case 'ok_order':
-                $t = [
-                    'keyboard' => [
-                        [['text' => $key['ok_order']]],
-                        [['text' => $key['cancel_order']], ['text' => $key['back_to_before']]],
-                    ]
-                ];
+                $t = [[['text' => $key['ok_order']]]];
+                if (order_code_enabled()) {
+                    $t[] = [['text' => $data === 'remove' ? $key['order_discount_remove'] : $key['order_discount']]];
+                }
+                $t[] = [['text' => $key['cancel_order']], ['text' => $key['back_to_before']]];
+                if ($keys === 'ok_order_wallet') {
+                    $t[] = [['text' => $key['back']]];
+                }
+                $t = ['keyboard' => $t];
                 break;
             case 'ok_panel':
                 $t = [
@@ -156,10 +165,11 @@ trait user_keyboard
                 $previousIndex = $currentIndex - $displaySettings['page'];
                 $nextIndex = $currentIndex + $displaySettings['page'];
 
-                $entity = ($depth == 'product') ? 'product' : 'category';
-                preload_meta_settings($entity, array_column($result ?: [], 'id'));
                 foreach ($result as $button) {
-                    $t[] = [item_button($entity, $button)];
+                    $name = catalog_display_name($button['name']);
+                    if ($name !== '') {
+                        $t[] = [['text' => $name]];
+                    }
                 }
 
                 $t = row_chunk($t, display_rows($displaySettings, $result));
@@ -194,9 +204,11 @@ trait user_keyboard
                 $previousIndex = $currentIndex - $displaySettings['page'];
                 $nextIndex = $currentIndex + $displaySettings['page'];
 
-                preload_meta_settings('category', array_column($result ?: [], 'id'));
                 foreach ($result as $button) {
-                    $t[] = [item_button('category', $button, ['callback_data' => 'price_info_category_show_' . $button['id']])];
+                    $t[] = [[
+                        'text' => catalog_display_name($button['name']),
+                        'callback_data' => 'price_info_category_show_' . $button['id'],
+                    ]];
                 }
 
                 $t = row_chunk($t, display_rows($displaySettings, $result));
@@ -237,9 +249,11 @@ trait user_keyboard
                 $previousIndex = $currentIndex - $displaySettings['page'];
                 $nextIndex = $currentIndex + $displaySettings['page'];
 
-                preload_meta_settings('product', array_column($result ?: [], 'id'));
                 foreach ($result as $button) {
-                    $t[] = [item_button('product', $button, ['callback_data' => 'price_info_product_show_' . $button['id']])];
+                    $t[] = [[
+                        'text' => catalog_display_name($button['name']),
+                        'callback_data' => 'price_info_product_show_' . $button['id'],
+                    ]];
                 }
                 $t = row_chunk($t, display_rows($displaySettings, $result));
 
@@ -249,7 +263,7 @@ trait user_keyboard
                         $t[] = [['text' => $key['next_page'], 'callback_data' => 'price_info_product_page_' . $depth . '_' . $nextIndex]];
                     } elseif ($c > $nextIndex) {
                         $t[] = [['text' => $key['prev_page'], 'callback_data' => 'price_info_product_page_' . $depth . '_' . $previousIndex], ['text' => $key['next_page'], 'callback_data' => 'price_info_product_page_' . $depth . '_' . $nextIndex]];
-                    } elseif ($c < $nextIndex) {
+                    } else {
                         $t[] = [['text' => $key['prev_page'], 'callback_data' => 'price_info_product_page_' . $depth . '_' . $previousIndex]];
                     }
 
@@ -317,8 +331,20 @@ trait user_keyboard
                 $channels = $data['0'];
                 $keyboard = [];
 
+                $lock_info = lock_info();
                 foreach ($channels as $ch) {
-                    $keyboard[] = [['text' => $key['join_channel'] . " $ch", 'url' => "https://t.me/" . $ch]];
+                    $meta = $lock_info[$ch] ?? [];
+                    $title = (string) ($meta['title'] ?? '');
+                    if (!empty($meta['link'])) {
+                        $url = $meta['link'];
+                    } elseif (str_starts_with((string) $ch, '-')) {
+                        # a private chat without a link has nothing to open
+                        continue;
+                    } else {
+                        $url = "https://t.me/" . $ch;
+                    }
+                    $join = lock_kind((string) $ch, $lock_info) === 'group' ? $key['join_group'] : $key['join_channel'];
+                    $keyboard[] = [['text' => $join . " " . ($title !== '' ? $title : $ch), 'url' => $url]];
                 }
 
                 if (isset($data[1]) && is_numeric($data[1])) {
@@ -332,12 +358,6 @@ trait user_keyboard
 
                 break;
 
-            case 'status_order_inline':
-                $code = $data;
-                $t = ['inline_keyboard' => [
-                    [['text' => $key['status_order_inline'], 'callback_data' => "orderstatus_" . $code]],
-                ]];
-                break;
             case 'back_to_payment':
                 $t = ['inline_keyboard' => [
                     [['text' => $key['back_to_payment'], 'callback_data' => 'backcoin_' . $data]]
@@ -350,7 +370,7 @@ trait user_keyboard
                 $code = $data['3'];
                 $t[] = [['text' => $this->text('link_payment'), 'callback_data' => 'fyk']];
                 foreach ($result as $pa) {
-                    $t[] = [['text' => $this->text('payment_key', [$amount, $pa['name']]), 'url' => "https://" . $domin . "/payment/index.php?file=" . $pa['file'] . "&code=" . $code . "&action=get"]];
+                    $t[] = [['text' => $this->text('payment_key', [$amount, $pa['name']]), 'url' => payment_url($domin, $pa['file'], $code, 'get')]];
                 }
                 if ($section_status['payment']['gift_code']) {
                     $t[] = [['text' => $key['gift_code'], 'callback_data' => "gift_code_" . $code]];
@@ -408,14 +428,34 @@ trait user_keyboard
                 ];
                 break;
             case 'support_panel':
-                $t = [
-                    'keyboard' => [
-                        [['text' => $key['support_panel'][0]], ['text' => $key['support_panel'][1]]],
-                        [['text' => $key['support_panel'][2]], ['text' => $key['support_panel'][3]]],
-                        [['text' => $key['support_panel'][4]]],
-                        [['text' => $key['back']]],
-                    ]
-                ];
+                $t = ['keyboard' => []];
+                # FAQ and rules: a button shows only while its text is set
+                $info_row = [];
+                if (info_text('faq_text') !== '') {
+                    $info_row[] = ['text' => $key['faq'][0]];
+                }
+                if (info_text('rules_text') !== '') {
+                    $info_row[] = ['text' => $key['rules'][0]];
+                }
+                if ($info_row) {
+                    $t['keyboard'][] = $info_row;
+                }
+                $t['keyboard'][] = [['text' => $key['support_panel'][0]], ['text' => $key['support_panel'][1]]];
+                $t['keyboard'][] = [['text' => $key['support_panel'][2]], ['text' => $key['support_panel'][3]]];
+                $t['keyboard'][] = [['text' => $key['support_panel'][4]]];
+                $t['keyboard'][] = [['text' => $key['back']]];
+                break;
+            case 'support_limit':
+                $t = ['keyboard' => [
+                    [['text' => $key['faq'][0]]],
+                    [['text' => $key['back']]],
+                ]];
+                break;
+            case 'rules_accept':
+                $t = ['inline_keyboard' => [[['text' => $key['rules_accept'], 'callback_data' => 'rules_accept']]]];
+                break;
+            case 'rules_done':
+                $t = ['inline_keyboard' => [[['text' => $key['rules_done'], 'callback_data' => 'fyk']]]];
                 break;
             case 'ok_move_balance':
                 $t = [

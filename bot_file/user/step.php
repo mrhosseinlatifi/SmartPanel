@@ -4,6 +4,19 @@ function user_step()
 {
     extract($GLOBALS);
 
+    if (in_array($step, ['oknum', 'sendsms'], true) && get_user_setting((int) $fid, 'phone_verification') === 'exempt') {
+        $referral = (string) $user['referral_id'];
+        if (str_ends_with($referral, 'off')) {
+            $referrer = substr($referral, 0, -3);
+            $claimed = $db->update('users_information', ['step' => 'none', 'referral_id' => $referrer], ['user_id' => $fid, 'referral_id' => $referral]);
+            if ($claimed->rowCount()) {
+                processReferral($referrer, $fid);
+            }
+        }
+        handleStart('start');
+        return;
+    }
+
     switch ($step) {
         case 'oknum':
             if ($text == $key['back']) {
@@ -23,7 +36,7 @@ function user_step()
 
                             if (!$db->has('users_information', ['number' => [$contactuser, $contactuser . 'off']])) {
                                 if ($section_status['free']['sms']) {
-                                    $last_sms = json_decode($user['last_sms'], 1);
+                                    $last_sms = user_sms_state($fid);
                                     $lastmsg = $last_sms['last_sms'];
                                     $code = $last_sms['c'];
                                     $n = $lastmsg + $settings['delay_time_sms'];
@@ -31,7 +44,8 @@ function user_step()
 
                                         $sms = sendsms($settings['user_sms'], $settings['pas_sms'], $settings['ptid_ref'], $settings['from_number'], $contact_number);
                                         if ($sms['result'] == 'OK') {
-                                            user_set_data(['step' => 'sendsms', 'last_sms[JSON]' => ['last_sms' => time(), 'c' => md5($sms['code'])], 'number' => $contactuser . 'off']);
+                                            user_sms_set($fid, md5($sms['code']));
+                                            user_set_data(['step' => 'sendsms', 'number' => $contactuser . 'off']);
 
                                             sm_user(['referral_authentication_sms', $fid, $contactuser], ['back']);
                                         } else {
@@ -45,6 +59,7 @@ function user_step()
                                     }
                                 } else {
 
+                                    user_set_data(['number' => $contactuser]);
                                     processReferral($referral_id, $fid);
                                     if ($section_status['payment']['authentication']) {
                                         sm_channel('channel_kyc', ['ok_number_2', $contactuser, $fid, $first_name, $referral_id]);
@@ -67,20 +82,31 @@ function user_step()
             return;
             break;
         case 'sendsms':
+            if (!str_ends_with((string) $user['number'], 'off')) {
+                user_set_step('oknum');
+                sm_user(['referral_authentication'], ['request_contact']);
+                return;
+            }
             $text = convertnumber($text);
             if (is_numeric($text)) {
                 $text = md5($text);
-                $last_sms = json_decode($user['last_sms'], 1);
-                $lastmsg = $last_sms['last_sms'];
+                $last_sms = user_sms_state($fid);
                 $code = $last_sms['c'];
                 if (hash_equals((string) $code, (string) $text)) {
                     $contactuser = str_replace('off', '', $user['number']);
                     $referral_id = str_replace('off', '', $user['referral_id']);
+                    $changed = $db->update('users_information', ['step' => 'none', 'referral_id' => $referral_id, 'number' => $contactuser], [
+                        'user_id' => $fid,
+                        'step' => 'sendsms',
+                        'number' => $user['number'],
+                    ]);
+                    if (!$changed->rowCount()) {
+                        return;
+                    }
                     if ($section_status['payment']['authentication']) {
                         sm_channel('channel_kyc', ['ok_number_2', $contactuser, $fid, $first_name, $referral_id]);
                     }
 
-                    user_set_data(['step' => 'none', 'referral_id' => $referral_id, 'number' => $contactuser]);
                     processReferral($referral_id, $fid);
                     handleStart('start');
                 } else {
@@ -100,8 +126,19 @@ function user_step()
     }
     if ($tch['status'] == 'joined') {
         switch ($step) {
+            case 'support_limit':
+                if (in_array($text, $key['faq'])) {
+                    faq_show();
+                } else {
+                    sm_user(['use_bot_keyboards'], ['support_limit']);
+                }
+                break;
             case 'poshtibani1':
-                if (in_array($text, $key['support_panel'])) {
+                if (in_array($text, $key['faq'])) {
+                    faq_show();
+                } elseif (in_array($text, $key['rules'])) {
+                    rules_show();
+                } elseif (in_array($text, $key['support_panel'])) {
                     user_set_data(['step' => 'poshtibani2', 'data' => $text]);
                     sm_user(['support'], ['back']);
                 } else {
@@ -110,22 +147,58 @@ function user_step()
                 break;
 
             case 'poshtibani2':
-                $flattenedArray = flattenArray($key);
-                if (!in_array($text, $flattenedArray)) {
-                    if (isset($text)) {
-                        sm_channel('channel_support', ['admin_support', $fid, $first_name, $user['data'], $text], ['admin_support', $fid]);
-                        user_set_data(['step' => 'none', 'data' => null, 'ticket[+]' => 1]);
-                        sm_user(['ok_support'], ['home']);
-                    } else {
-                        $result = handlePoshtibani2($update);
-                        if ($result) {
-                            user_set_data(['step' => 'none', 'data' => null, 'ticket[+]' => 1]);
-                            sm_user(['ok_support'], ['home']);
-                        } else {
-                            sm_user(['send_msg']);
-                        }
-                    }
+                if (in_array($text, flattenArray($key))) {
+                    break;
                 }
+                if (empty($section_status['main']['support'])) {
+                    sm_user(['off_support'], ['back']);
+                    break;
+                }
+
+                $ticketLimit = (float) $settings['ticket'];
+                if ($ticketLimit <= 0) {
+                    sm_user(['pending_support'], ['back']);
+                    break;
+                }
+
+                // Reserve a slot and consume the current compose step before sending to Telegram.
+                $reserved = $db->update('users_information', [
+                    'step' => 'none',
+                    'data' => null,
+                    'ticket' => \Medoo\Medoo::raw('CASE WHEN <ticket> < 0 THEN 1 ELSE <ticket> + 1 END'),
+                ], [
+                    'user_id' => $fid,
+                    'step' => 'poshtibani2',
+                    'data' => $user['data'],
+                    'ticket[<]' => $ticketLimit,
+                ]);
+
+                if (!$reserved) {
+                    sm_user(['error_processing'], ['back']);
+                    break;
+                }
+                if (!$reserved->rowCount()) {
+                    if ($db->has('users_information', ['user_id' => $fid, 'step' => 'poshtibani2', 'ticket[>=]' => $ticketLimit])) {
+                        sm_user(['pending_support'], ['back']);
+                    }
+                    break;
+                }
+
+                $sent = isset($text)
+                    ? (bool) sm_channel('channel_support', ['admin_support', $fid, $first_name, $user['data'], $text], ['admin_support', $fid])
+                    : handlePoshtibani2($update);
+                if ($sent) {
+                    sm_user(['ok_support'], ['home']);
+                    break;
+                }
+
+                support_release_ticket($fid);
+                $db->update('users_information', ['step' => 'poshtibani2', 'data' => $user['data']], [
+                    'user_id' => $fid,
+                    'step' => 'none',
+                    'data' => null,
+                ]);
+                sm_user([isset($text) ? 'error_processing' : 'send_msg'], ['back']);
                 break;
             case 'status_menu':
                 switch ($text) {
@@ -135,7 +208,7 @@ function user_step()
                         if ($result) {
                             $c = $db->count('orders', ['user_id' => $fid]);
                             $tx = orderlist($result);
-                            sm_user(['last_order', $tx], ['last_order', $c,  $page, -1, $page]);
+                            sm_rich_user(['last_order', $tx], ['last_order', $c,  $page, -1, $page]);
                         } else {
                             sm_user(['not_order']);
                         }
@@ -146,7 +219,7 @@ function user_step()
                         if ($result) {
                             $c = $db->count('transactions', ['user_id' => $fid, 'type' => 'payment']);
                             $tx = transactionslist($result);
-                            sm_user(['last_payment', $tx], ['last_payment', $c,  $page, -1, $page]);
+                            sm_rich_user(['last_payment', $tx], ['last_payment', $c,  $page, -1, $page]);
                         } else {
                             sm_user(['not_payment']);
                         }
@@ -162,8 +235,9 @@ function user_step()
                     user_set_step('status_menu');
                     sm_user(['status'], ['status']);
                 } else {
-                    if ($db->has('orders', ['OR' => ['id' => $text, 'code_api' => $text], 'user_id' => $fid])) {
-                        $info_order = $db->get('orders', '*', ['OR' => ['id' => $text, 'code_api' => $text], 'user_id' => $fid]);
+                    $code = order_reference_number((string) $text);
+                    $info_order = $code !== null ? $db->get('orders', '*', ['id' => $code, 'user_id' => $fid]) : null;
+                    if ($info_order) {
                         user_set_step('status_menu');
                         sm_user(['info_order_status', $info_order], ['status']);
                     } else {
@@ -175,7 +249,10 @@ function user_step()
                 switch ($text) {
                     case $key['payment_offline']:
                         if ($section_status['main']['payment']  && $section_status['payment']['offline_payment']) {
-                            if (($user["number"] == 0 || text_contains($user['number'], 'off')) and $section_status['payment']['number']) {
+                            if (require_payment_card_verification($user, !empty($section_status['payment']['offline_verify']))) {
+                                break;
+                            }
+                            if (user_needs_phone_verification($user, !empty($section_status['payment']['number']))) {
                                 user_set_step('contact');
                                 sm_user(['payment_authentication'], ['request_contact']);
                             } else {
@@ -191,7 +268,7 @@ function user_step()
                             if ($user['payment_card'] == 'wait') {
                                 sm_user(['wait_verify_card']);
                             } else {
-                                if (($user["number"] == 0 || text_contains($user['number'], 'off')) and $section_status['payment']['number']) {
+                                if (user_needs_phone_verification($user, !empty($section_status['payment']['number']))) {
                                     user_set_step('contact');
                                     sm_user(['payment_authentication'], ['request_contact']);
                                 } else {
@@ -219,12 +296,8 @@ function user_step()
                         break;
                     case $key['charge_code']:
                         if ($section_status['payment']['gift_charge']) {
-                            if ($settings['min_charge_code'] <= $user['balance']) {
-                                user_set_step('charge_1');
-                                sm_user(['charge_code_input'], ['back']);
-                            } else {
-                                sm_user(['min_charge_code', $settings['min_charge_code']]);
-                            }
+                            user_set_step('charge_1');
+                            sm_user(['charge_code_input'], ['back']);
                         } else {
                             sm_user(['off_charge_code']);
                         }
@@ -250,11 +323,11 @@ function user_step()
                     case $key['starz_payment']:
                         if ($section_status['main']['payment']) {
                             if ($section_status['payment']['starz_payment']) {
-                                if (isset($settings['starz_rate']) && $settings['starz_rate'] > 0) {
+                                if ((float) get_option('starz_rate', 0) > 0) {
                                     user_set_step('starz_payment_1');
                                     $min_starz = get_option('min_starz_deposit', 1);
                                     $max_starz = get_option('max_starz_deposit', 2500);
-                                    sm_user(['starz_payment_amount', $min_starz, $max_starz, $settings['starz_rate']], ['back']);
+                                    sm_user(['starz_payment_amount', $min_starz, $max_starz, (float) get_option('starz_rate', 0)], ['back']);
                                 } else {
                                     sm_user(['off_starz_payment'], ['payment', $section_status]);
                                 }
@@ -268,16 +341,28 @@ function user_step()
                 }
                 break;
             case 'payment_offline_1':
-                $text = convertnumber($text);
-                if ($text >= $settings['min_deposit'] && $text <= $settings['max_deposit']) {
+                if (user_needs_phone_verification($user, !empty($section_status['payment']['number']))) {
+                    user_set_step('contact');
+                    sm_user(['payment_authentication'], ['request_contact']);
+                    break;
+                }
+                $text = parse_amount($text);
+                if ($text !== null && $text >= $settings['min_deposit'] && $text <= $settings['max_deposit']) {
+                    if (require_payment_card_verification($user, !empty($section_status['payment']['offline_verify']), $text)) {
+                        break;
+                    }
                     sm_user(['card_be_card', $settings['p2p']], ['send_receipt', $text]);
                 } else {
                     sm_user(['amount_deposit_wrong', $settings['min_deposit'], $settings['max_deposit']], ['back']);
                 }
                 break;
             case 'payment_offline_2':
-                $amount = convertnumber($user['data']);
-                if (is_numeric($amount) && $amount >= $settings['min_deposit'] && $amount <= $settings['max_deposit']) {
+                $quote = json_decode((string) $user['data'], true);
+                $amount = parse_amount(is_array($quote) ? ($quote['amount'] ?? '') : $user['data']);
+                if ($amount !== null && $amount >= $settings['min_deposit'] && $amount <= $settings['max_deposit']) {
+                    if (require_payment_card_verification($user, !empty($section_status['payment']['offline_verify']), $amount)) {
+                        break;
+                    }
                     if (isset($message['photo'])) {
                         $file_id = '';
                         $photo = $message['photo'];
@@ -285,32 +370,31 @@ function user_step()
                         $caption = isset($message['caption']) ? $message['caption'] : '';
                         if ($file_id != '') {
 
-                            $db->insert('transactions', ['status' => 2, 'user_id' => $fid, 'type' => 'payment_offline', 'amount' => $amount, 'data[JSON]' => [], 'date' => time(), 'tracking_code' => 0, 'getway' => 'offline']);
+                            $db->insert('transactions', ['status' => 2, 'user_id' => $fid, 'type' => 'payment_offline', 'amount' => $amount, 'data[JSON]' => ['bank_amount' => $quote['bank_amount'] ?? null], 'date' => time(), 'tracking_code' => 0, 'getway' => 'offline']);
                             $code  = $db->id();
                             if (is_numeric($code)) {
                                 user_set_data(['step' => 'none', 'data' => 'none']);
-                                if ($settings['channel_payment_offline'] != 0) {
-                                    $bot->sp($settings['channel_payment_offline'], $file_id, $media->atext('offline_payment', [$fid, $first_name, $caption, $amount, $code]), $media->akeys('verify_receipt', $code));
-                                } else {
-                                    $bot->sp(admins['0'], $file_id, $media->atext('offline_payment', [$fid, $first_name, $caption, $amount, $code]), $media->akeys('verify_receipt', $code));
-                                }
+                                $receipt = $media->atext('offline_payment', [$fid, $first_name, $caption, $amount, $code, $quote['bank_amount'] ?? null]);
+                                $keyboard = $media->akeys('verify_receipt', $code);
+                                $sent = send_channel_notice('channel_payment_offline', fn($target) => $bot->sp($target, $file_id, $receipt, $keyboard));
+                                transaction_save_admin_messages($code, $sent);
                                 sm_user(['ok_offline_payment', $code], ['home']);
                             } else {
                                 sm_user(['error_offline_payment'], ['home']);
                             }
                         } else {
-                            sm_user(['send_receipt_photo', $amount], ['back']);
+                            sm_user(['send_receipt_photo', $amount, $quote['bank_amount'] ?? null], ['back']);
                         }
                     } else {
-                        sm_user(['send_receipt_photo', $amount], ['back']);
+                        sm_user(['send_receipt_photo', $amount, $quote['bank_amount'] ?? null], ['back']);
                     }
                 } else {
                     sm_user(['error_processing'], ['home']);
                 }
                 break;
             case 'crypto_payment_1':
-                $text = convertnumber($text);
-                if (is_numeric($text)) {
+                $text = parse_amount($text);
+                if ($text !== null) {
                     $min_crypto = $settings['min_crypto_deposit'] ?? $settings['min_deposit'];
                     $max_crypto = $settings['max_crypto_deposit'] ?? $settings['max_deposit'];
                     if ($text >= $min_crypto && $text <= $max_crypto) {
@@ -351,7 +435,7 @@ function user_step()
 
                                 $decode = json_decode($getTr['data'], true);
                                 $decode['payment_type'] = 'crypto';
-                                $db->update('transactions', ['data[JSON]' => $decode], ['id' => $code]);
+                                $db->update('transactions', ['data[JSON]' => $decode], ['id' => $code, 'status' => 2]);
 
                                 sm_user(['payment_text', $user, $code, $text], ['payment_gateways', $result, $text, $domin, $code]);
                                 user_set_step();
@@ -387,23 +471,28 @@ function user_step()
                 }
                 break;
             case 'starz_payment_1':
-                $text = convertnumber($text);
+                $text = parse_amount($text, false);
                 $min_starz = get_option('min_starz_deposit', 1);
                 $max_starz = get_option('max_starz_deposit', 2500);
 
-                if (is_numeric($text) && $text >= $min_starz && $text <= $max_starz) {
+                if ($text !== null && $text >= $min_starz && $text <= $max_starz) {
                     $amount = (int)$text;
-                    $amountIRT = $amount * $settings['starz_rate'];
+                    $stars_rate = (float) get_option('starz_rate', 0);
+                    if ($stars_rate <= 0) {
+                        sm_user(['off_starz_payment'], ['payment', $section_status]);
+                        break;
+                    }
+                    $credit_amount = num_calc($amount * num_calc($stars_rate));
 
                     $da = [
                         'chat_id' => $fid,
                         'title' => $key['starz_payment'],
-                        'description' => $media->text('desc_starz', $amountIRT),
+                        'description' => $media->text('desc_starz', $credit_amount),
                         'payload' => $fid,
                         'provider_token' => '',
                         'currency' => 'XTR',
                         'prices' => json_encode([
-                            ['label' => 'Stars', 'amount' => $amount]
+                            ['label' => media_text('payment.stars_label'), 'amount' => $amount]
                         ]),
                     ];
 
@@ -419,40 +508,9 @@ function user_step()
             case 'charge_1':
                 $result = $db->get('gift_code', '*', ['status' => 1, 'code' => $text, 'type' => 'fix']);
                 if ($result) {
-                    $ids = json_decode($result['ids'] ?? '', true) ?: [];
-                    if (!in_array($fid, $ids)) {
-                        $claim = $db->update('gift_code', ['count[-]' => 1], [
-                            'id' => $result['id'],
-                            'status' => 1,
-                            'count[>]' => 0,
-                        ]);
-
-                        if ($claim && $claim->rowCount() > 0) {
-                            $fresh = $db->get('gift_code', '*', ['id' => $result['id']]);
-                            $freshIds = json_decode($fresh['ids'] ?? '', true) ?: [];
-
-                            if (in_array($fid, $freshIds)) {
-                                $db->update('gift_code', ['count[+]' => 1], ['id' => $result['id']]);
-                                sm_user(['already_charge_code']);
-                                break;
-                            }
-
-                            $decode = json_decode($result['amount'], true);
-                            $old_balance = $user['balance'];
-                            $new_balance = $user['balance'] + $decode['amount'];
-                            insertTransaction('gift_code', $fid, $old_balance, $new_balance, $decode['amount'], 'charge');
-                            $db->update('users_information', ['balance[+]' => $decode['amount']], ['user_id' => $fid]);
-                            $freshIds[] = $fid;
-                            if ($fresh['count'] <= 0) {
-                                $db->update('gift_code', ['status' => 0, 'ids[JSON]' => $freshIds], ['id' => $result['id']]);
-                            } else {
-                                $db->update('gift_code', ['ids[JSON]' => $freshIds], ['id' => $result['id']]);
-                            }
-                            user_set_step();
-                            sm_user(['ok_charge_code', $decode['amount']], ['home']);
-                        } else {
-                            sm_user(['already_charge_code']);
-                        }
+                    $amount = wallet_redeem_charge_code($fid, $result);
+                    if ($amount !== null) {
+                        sm_user(['ok_charge_code', $amount], ['home']);
                     } else {
                         sm_user(['already_charge_code']);
                     }
@@ -475,8 +533,8 @@ function user_step()
                 }
                 break;
             case 'move_2':
-                $text = convertnumber($text);
-                if (is_numeric($text)) {
+                $text = parse_amount($text);
+                if ($text !== null) {
                     if ($user['balance'] >= $text && $settings['min_move_balance'] <= $text) {
                         $decode = json_decode($user['data'], true);
                         user_set_data(['step' => 'move_3', 'data[JSON]' => ['id' => $decode['id'], 'amount' => $text]]);
@@ -496,32 +554,14 @@ function user_step()
                 if ($text == $key['ok_move_balance']) {
                     $decode = json_decode($user['data'], true);
                     $fid2 = $decode['id'];
-                    $amount = $decode['amount'];
-                    $sender = $db->get('users_information', '*', ['user_id' => $fid]);
-                    $reciver = $db->Get('users_information', '*', ['user_id' => $fid2]);
-
-                    $deduct = $db->update('users_information', ['balance[-]' => $amount], [
-                        'user_id' => $sender['user_id'],
-                        'balance[>=]' => $amount,
-                    ]);
-
-                    if ($deduct && $deduct->rowCount() > 0) {
-                        $new_balance = $sender['balance'] - $amount;
-                        insertTransaction('send_balance', $sender['user_id'], $sender['balance'], $new_balance, $amount, $reciver['user_id']);
-
-                        $new_balance = $reciver['balance'] + $amount;
-                        $db->update('users_information', ['balance[+]' => $amount], ['user_id' => $reciver['user_id']]);
-                        insertTransaction('receive_balance', $reciver['user_id'], $reciver['balance'], $new_balance, $amount, $sender['user_id']);
-
-                        sm_user(['receive_balance', $amount, $sender['user_id']], null, $reciver['user_id']);
-
-                        sm_channel('channel_transaction', ['ok_move_balance', $amount, $sender['user_id'], $reciver['user_id']]);
-
-                        user_set_step();
+                    $amount = num_db($decode['amount']);
+                    $transfer = wallet_transfer($user, (int) $fid2, $amount);
+                    if ($transfer['state'] === 'sent') {
+                        sm_user(['receive_balance', $amount, $fid], null, $fid2);
+                        sm_channel('channel_transaction', ['ok_move_balance', $amount, $fid, $fid2]);
                         sm_user(['ok_move_balance'], ['home']);
-                    } else {
-                        user_set_step();
-                        sm_user(['move_balance_not_enough', $settings['min_move_balance'], $sender['balance']], ['home']);
+                    } elseif ($transfer['state'] === 'balance') {
+                        sm_user(['move_balance_not_enough', $settings['min_move_balance'], $transfer['balance']], ['home']);
                     }
                 }
                 break;
@@ -529,12 +569,13 @@ function user_step()
                 if ($section_status['main']['free']) {
                     switch ($text) {
                         case $key['balance']:
-                            if ($section_status['free']['gift_referral'] or $section_status['free']['gift_payment']) {
-                                if ($section_status['free']['gift_referral']  and $section_status['free']['gift_payment']) {
+                            $commission_enabled = (bool) referral_commission_sources($section_status);
+                            if ($section_status['free']['gift_referral'] || $commission_enabled) {
+                                if ($section_status['free']['gift_referral'] && $commission_enabled) {
                                     $tx = ['info_referral', 1, $first_name, $last_name, $user_name, $user, $idbot];
-                                } elseif ($section_status['free']['gift_referral']  and !$section_status['free']['gift_payment']) {
+                                } elseif ($section_status['free']['gift_referral']) {
                                     $tx = ['info_referral', 2, $first_name, $last_name, $user_name, $user, $idbot];
-                                } elseif (!$section_status['free']['gift_referral']  and $section_status['free']['gift_payment']) {
+                                } else {
                                     $tx = ['info_referral', 3, $first_name, $last_name, $user_name, $user, $idbot];
                                 }
                                 sm_user($tx);
@@ -572,8 +613,8 @@ function user_step()
                 }
                 break;
             case 'withdraw_balance_1':
-                $text = convertnumber($text);
-                if (is_numeric($text) and $text >= $settings['min_payment_gift'] and $text <= $user['gift']) {
+                $text = parse_amount($text);
+                if ($text !== null and $text >= $settings['min_payment_gift'] and $text <= $user['gift']) {
                     user_set_data(['step' => 'withdraw_balance_2', 'data' => $text]);
                     sm_user(['info_withdraw_balance']);
                 } else {
@@ -583,8 +624,9 @@ function user_step()
             case 'withdraw_balance_2':
                 $req = $user['data'];
 
-                $old_gift = $user['gift'];
-                $new_gift = $old_gift - $req;
+                $old_gift = num_db($user['gift']);
+                $req = num_db($req);
+                $new_gift = num_db($old_gift - $req);
 
                 $deduct = $db->update('users_information', ['step' => 'none', 'data' => 'none', 'gift[-]' => $req], [
                     'user_id' => $fid,
@@ -595,9 +637,11 @@ function user_step()
                     $db->insert('transactions', ['status' => 2, 'user_id' => $fid, 'type' => 'gift_payout', 'amount' => $req, 'data[JSON]' => ['info' => $text, 'old' => $old_gift, 'new' => $new_gift], 'date' => time(), 'tracking_code' => 0, 'getway' => 'gift']);
                     $code  = $db->id();
                     if (is_numeric($code)) {
-                        sm_channel('channel_gift_transaction', ['ok_gift_out', $code, $fid, $first_name, $req, $text], ['gifts_payouts', $code]);
+                        $sent = sm_channel('channel_gift_transaction', ['ok_gift_out', $code, $fid, $first_name, $req, $text], ['gifts_payouts', $code]);
+                        transaction_save_admin_messages($code, $sent);
                         sm_user(['ok_withdraw_balance', $code], ['home']);
                     } else {
+                        $db->update('users_information', ['gift[+]' => $req], ['user_id' => $fid]);
                         sm_user(['error_withdraw_balance', $code], ['home']);
                     }
                 } else {
@@ -606,7 +650,7 @@ function user_step()
                 }
                 break;
             case 'change_gift_balance_1':
-                $text = convertnumber($text);
+                $text = parse_amount($text);
                 if ($text === null) {
                     sm_user(['gift_balance_int']);
                     exit;
@@ -614,8 +658,8 @@ function user_step()
 
                 if ($text >= $settings['min_move_gift'] && $text <= $user['gift']) {
                     try {
-                        $old_balance = (int)$user['balance'];
-                        $new_balance = $old_balance + $text;
+                        $old_balance = num_db($user['balance']);
+                        $new_balance = num_calc($old_balance + $text);
 
                         $moved = $db->update('users_information', ['step' => 'none', 'data' => 'none', 'gift[-]' => $text, 'balance[+]' => $text], [
                             'user_id' => $fid,
@@ -647,6 +691,7 @@ function user_step()
                         return;
                     } elseif ($userdata['now'] == '0') {
                         $last_category['id'] = $idc = null;
+                        $userdata['category'][0] ??= ['offset' => 0, 'id' => 0];
                         $offset = $userdata['category']['0']['offset'];
                     } else {
                         $last_category = end($userdata['category']);
@@ -667,8 +712,6 @@ function user_step()
                     }
                 } else {
                     if ($text == $key['next_page'] || $text == $key['prev_page']) {
-
-                        $now = $userdata['now'];
 
                         $last_category = end($userdata['category']);
                         $offset = $last_category['offset'];
@@ -702,7 +745,6 @@ function user_step()
                             sm_user(['not_category']);
                         }
                     } else {
-                        $name_e = js($text);
                         if ($userdata['now'] == '0') {
                             $idc = null;
                         } else {
@@ -710,7 +752,7 @@ function user_step()
                             $idc = $last_category['id'];
                         }
 
-                        $result_categorys = $db->get('categories', '*', ['status' => 1, 'name' => $name_e, 'category_id' => $idc]);
+                        $result_categorys = catalog_by_name('categories', $text, ['status' => 1, 'category_id' => $idc]);
                         if ($result_categorys) {
 
                             $result = get_category(['offset' => 0], $result_categorys['id']);
@@ -722,7 +764,7 @@ function user_step()
 
                                 user_set_data(['step' => 'buy1', 'data[JSON]' => $userdata]);
 
-                                sm_user(['shop2', $result_categorys['name']], ['shop_keyboard', $result, $c, 'under', -1]);
+                                sm_user(['shop2', category_path($result_categorys['id'])], ['shop_keyboard', $result, $c, 'under', -1]);
                             } else {
                                 $result = get_products(['offset' => 0], $result_categorys['id']);
                                 if ($result) {
@@ -735,7 +777,7 @@ function user_step()
 
                                     user_set_data(['step' => 'buy2', 'data[JSON]' => $userdata]);
 
-                                    sm_user(['shop3', $result_categorys['name']], ['shop_keyboard', $result, $c, 'product', -1]);
+                                    sm_user(['shop3', category_path($result_categorys['id'])], ['shop_keyboard', $result, $c, 'product', -1]);
                                 } else {
                                     sm_user(['not_category']);
                                 }
@@ -755,7 +797,8 @@ function user_step()
                     $userdata['now'] -= 1;
                     if ($userdata['now'] == '0') {
                         $idc = null;
-                        $offset = $userdata['category'][0]['offset'] ?? 0;
+                        $userdata['category'][0] ??= ['offset' => 0, 'id' => 0];
+                        $offset = $userdata['category'][0]['offset'];
                         $last_category['name'] = '';
                     } else {
                         $last_category = end($userdata['category']);
@@ -770,7 +813,7 @@ function user_step()
 
                         user_set_data(['step' => 'buy1', 'data[JSON]' => $userdata]);
 
-                        sm_user(['shop2', $last_category['name']], ['shop_keyboard', $result, $c, $idc, $offset]);
+                        sm_user(['shop2', category_path($last_category['id'] ?? null)], ['shop_keyboard', $result, $c, $idc, $offset]);
                     } else {
 
                         sm_user(['shop_justkey']);
@@ -799,16 +842,15 @@ function user_step()
 
                             user_set_data(['step' => 'buy2', 'data[JSON]' => $userdata]);
 
-                            sm_user(['shop3', $last_category['name']], ['shop_keyboard', $result, $c, 'product', $str]);
+                            sm_user(['shop3', category_path($last_category['id'] ?? null)], ['shop_keyboard', $result, $c, 'product', $str]);
                         } else {
                             sm_user(['not_category']);
                         }
                     } else {
-                        $name_e = js($text);
 
                         $last_category = end($userdata['category']);
 
-                        $result_product = $db->get('products', '*', ['status' => 1, 'category_id' => $last_category['id'], 'name' => $name_e]);
+                        $result_product = catalog_by_name('products', $text, ['status' => 1, 'category_id' => $last_category['id']]);
 
 
                         if ($result_product) {
@@ -818,35 +860,24 @@ function user_step()
                                 break;
                             }
 
-                            $price = product_base_price($result_product);
-
-                            if ($result_product['discount']) {
-                                $price = $price + (($price / 100) * $result_product['discount']);
+                            $quote = order_price_quote($result_product, $user);
+                            if ($quote === null) {
+                                user_set_step();
+                                sm_user(['off_product'], ['home']);
+                                break;
                             }
-
-                            if ($user['discount']) {
-                                $price = $price - (($price / 100) * $user['discount']);
-                            }
-                            if ($price <= 0) {
-                                $price = 0;
-                                $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                                $how_much = $result_product['max'];
-                            } else {
-                                $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                                $how_much = $user['balance'] / $price_once;
-                                if ($how_much >= $result_product['max']) {
-                                    $how_much = $result_product['max'];
-                                }
-                            }
-                            $userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once, 'pattern' => $result_product['pattern']];
+                            ['price' => $price, 'price_once' => $price_once, 'affordable' => $how_much, 'pricing' => $userdata['pricing']] = $quote;
+                            $userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once];
 
                             if ($result_product['type'] == 'custom_comments') {
                                 user_set_data(['step' => 'buy3', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
                                 sm_user(['shop4_comments', $result_product, $price, $price_once, $result_product['min'], $result_product['max']], ['back_to_before']);
                             } elseif ($result_product['min'] == 1 && $result_product['max'] == 1) {
+                                $price_once = order_total(1, $price_once);
+                                $userdata['product']['price_once'] = $price_once;
                                 $userdata['price'] = $price_once;
                                 $userdata['count'] = 1;
-                                $link_text = $db->get('pattern', 'text', ['type' => $result_product['pattern']]);
+                                $link_text = product_link_pattern($result_product)['text'];
                                 user_set_data(['step' => 'buy5', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
                                 sm_user(['shop4_direct_link', $result_product, $price, $price_once, $link_text], ['back_to_before']);
                             } else {
@@ -872,7 +903,7 @@ function user_step()
 
                             user_set_data(['step' => 'buy2', 'data[JSON]' => $userdata]);
 
-                            sm_user(['shop3', $last_category['name']], ['shop_keyboard', $result, $c, 'product', -1]);
+                            sm_user(['shop3', category_path($last_category['id'] ?? null)], ['shop_keyboard', $result, $c, 'product', -1]);
                         } else {
                             sm_user(['not_category']);
                         }
@@ -917,57 +948,33 @@ function user_step()
                         $userdata['comments'] = $comments;
                         $userdata['count'] = count($comments);
 
-                        $price = product_base_price($result_product);
-
-                        if ($result_product['discount']) {
-                            $price = $price + (($price / 100) * $result_product['discount']);
+                        $quote = order_price_quote($result_product, $user);
+                        if ($quote === null) {
+                            user_set_step();
+                            sm_user(['off_product'], ['home']);
+                            break;
                         }
-
-                        if ($user['discount']) {
-                            $price = $price - (($price / 100) * $user['discount']);
-                        }
-                        if ($price <= 0) {
-                            $price = 0;
-                            $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                        } else {
-                            $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                        }
+                        ['price_once' => $price_once, 'pricing' => $userdata['pricing']] = $quote;
 
                         $userdata['product']['price_once'] = $price_once;
-                        $userdata['price'] = $price_once * count($comments);
+                        $userdata['price'] = order_total(count($comments), $price_once);
 
-                        $link_text = $db->get('pattern', 'text', ['type' => $result_product['pattern']]);
+                        $link_text = product_link_pattern($result_product)['text'];
                         user_set_data(['step' => 'buy5', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
                         sm_user(['shop4_comments_simple', count($comments), $price_once, $userdata['price'], $link_text], ['back_to_before']);
-                    } elseif ($result_product && $result_product['min'] == 1 && $result_product['max'] == 1) {
-                        $a2 = 1 * $userdata['product']['price_once'];
-                        if ($user['balance'] >= $a2) {
-                            $link_text = $db->get('pattern', 'text', ['type' => $userdata['product']['pattern']]);
-                            $userdata['price'] = $a2;
-                            $userdata['count'] = 1;
-                            user_set_data(['step' => 'buy5', 'data[JSON]' => $userdata]);
-                            sm_user(['link_text', $link_text]);
-                        } else {
-                            user_set_step();
-                            sm_user(['low_balance', $a2, $user], ['home']);
-                        }
                     } else {
-                        $text = convertnumber($text);
-                        if (is_numeric($text) and ($text >= $userdata['product']["min"] and $text <= $userdata['product']["max"])) {
-                            $a2 = $text * $userdata['product']['price_once'];
-                            if ($user['balance'] >= $a2) {
-                                $link_text = $db->get('pattern', 'text', ['type' => $userdata['product']['pattern']]);
-                                $userdata['price'] = $a2;
-                                $userdata['count'] = $text;
-                                user_set_data(['step' => 'buy5', 'data[JSON]' => $userdata]);
-                                sm_user(['link_text', $link_text]);
-                            } else {
-                                user_set_step();
-                                sm_user(['low_balance', $a2, $user], ['home']);
-                            }
-                        } else {
-                            sm_user(['shop_range', $userdata['product']["min"], $userdata['product']["max"]]);
+                        $single = $result_product['min'] == 1 && $result_product['max'] == 1;
+                        $count = $single ? 1 : parse_amount($text, false);
+                        if ($count === null || $count < $result_product['min'] || $count > $result_product['max']) {
+                            sm_user(['shop_range', $result_product['min'], $result_product['max']]);
+                            break;
                         }
+
+                        $link_text = product_link_pattern($result_product)['text'];
+                        $userdata['price'] = order_total($count, $userdata['product']['price_once']);
+                        $userdata['count'] = $count;
+                        user_set_data(['step' => 'buy5', 'data[JSON]' => $userdata]);
+                        sm_user(['link_text', $link_text]);
                     }
                 }
                 break;
@@ -989,30 +996,17 @@ function user_step()
                             break;
                         }
 
-                        $price = product_base_price($result_product);
-
-                        if ($result_product['discount']) {
-                            $price = $price + (($price / 100) * $result_product['discount']);
+                        $quote = order_price_quote($result_product, $user);
+                        if ($quote === null) {
+                            user_set_step();
+                            sm_user(['off_product'], ['home']);
+                            break;
                         }
-
-                        if ($user['discount']) {
-                            $price = $price - (($price / 100) * $user['discount']);
-                        }
-                        if ($price <= 0) {
-                            $price = 0;
-                            $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                            $how_much = $result_product['max'];
-                        } else {
-                            $price_once = price_once($result_product['min'], $result_product['max'], $price, $result_product['type']);
-                            $how_much = $user['balance'] / $price_once;
-                            if ($how_much >= $result_product['max']) {
-                                $how_much = $result_product['max'];
-                            }
-                        }
-                        $userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once, 'pattern' => $result_product['pattern']];
+                        ['price' => $price, 'price_once' => $price_once, 'affordable' => $how_much, 'pricing' => $userdata['pricing']] = $quote;
+                        $userdata['product'] =  ['product' => $result_product['id'], 'min' => $result_product['min'], 'max' => $result_product['max'], 'price_once' => $price_once];
 
                         if ($result_product['type'] == 'custom_comments') {
-                            user_set_data(['step' => 'comment_input', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
+                            user_set_data(['step' => 'buy3', 'data[JSON]' => $userdata, 'type' => $result_product['type']]);
                             sm_user(['comment_request'], ['back_to_before']);
                         } elseif ($result_product['min'] == 1 && $result_product['max'] == 1) {
                             if (isset($userdata['category'])) {
@@ -1021,7 +1015,7 @@ function user_step()
                                 if ($result) {
                                     $c = get_products_count($last_category['id']);
                                     user_set_data(['step' => 'buy2', 'data[JSON]' => $userdata]);
-                                    sm_user(['shop3', $last_category['name']], ['shop_keyboard', $result, $c, 'product', -1]);
+                                    sm_user(['shop3', category_path($last_category['id'] ?? null)], ['shop_keyboard', $result, $c, 'product', -1]);
                                 } else {
                                     sm_user(['not_category']);
                                 }
@@ -1041,277 +1035,115 @@ function user_step()
                         break;
                     }
 
-                    $pattern = $db->get('pattern', 'pattern', ['type' => $userdata['product']['pattern']]);
-                    if (preg_match($pattern, $text, $matches)) {
+                    $link_pattern = product_link_pattern($result_product);
+                    $pattern = $link_pattern['pattern'];
+                    if ($pattern && @preg_match($pattern, (string) $text, $matches)) {
                         user_set_data(['step' => 'sefaresh', 'link' => $matches[0]]);
 
-                        $comments = isset($userdata['comments']) ? $userdata['comments'] : null;
-                        sm_user(['shop5', $result_product, $userdata["count"], $matches[0], $userdata["price"], $comments], ['ok_order']);
+                        order_preview($userdata, $result_product, $matches[0]);
                     } else {
-                        sm_user(['shop_just_en']);
+                        sm_user(['link_pattern_mismatch', $link_pattern['text']]);
                     }
                 }
+                break;
+            case 'order_discount':
+                $userdata = json_decode($user['data'], 1);
+                $result_product = $db->get('products', '*', ['id' => $userdata['product']['product'] ?? 0, 'status' => 1]);
+                if (!$result_product) {
+                    user_set_step();
+                    sm_user(['off_product'], ['home']);
+                    break;
+                }
+                if ($text == $key['back_to_before'] || !order_code_enabled()) {
+                    user_set_step('sefaresh');
+                    if ($text != $key['back_to_before']) {
+                        sm_user(['order_code_disabled']);
+                    }
+                    order_preview($userdata, $result_product, $user['link']);
+                    break;
+                }
+                $check = order_code_check($text, $fid, $userdata['price'], $result_product);
+                if (!is_array($check)) {
+                    sm_user([$check], ['back_to_before']);
+                    break;
+                }
+                $userdata['order_code'] = $check['gift']['code'];
+                user_set_data(['step' => 'sefaresh', 'data[JSON]' => $userdata]);
+                order_preview($userdata, $result_product, $user['link']);
                 break;
             case 'sefaresh':
                 $userdata = json_decode($user['data'], 1);
                 if ($text == $key['back_to_before']) {
                     user_set_step('buy5');
-                    $link_text = $db->get('pattern', 'text', ['type' => $userdata['product']['pattern']]);
+                    $result_product = $db->get('products', '*', ['id' => $userdata['product']['product'] ?? 0]);
+                    if (!$result_product) {
+                        user_set_step();
+                        sm_user(['off_product'], ['home']);
+                        break;
+                    }
+                    $link_text = product_link_pattern($result_product)['text'];
                     sm_user(['link_text', $link_text], ['back_to_before']);
                 } elseif ($text == $key['cancel_order']) {
                     user_set_data(['step' => 'none', 'data' => 'none']);
                     sm_user(['cancel_order'], ['home']);
+                } elseif ($text == $key['order_discount'] && order_code_enabled()) {
+                    user_set_step('order_discount');
+                    sm_user(['order_code_input'], ['back_to_before']);
+                } elseif ($text == $key['order_discount_remove'] || $text == $key['order_discount']) {
+                    unset($userdata['order_code']);
+                    user_set_data(['data[JSON]' => $userdata]);
+                    $result_product = $db->get('products', '*', ['id' => $userdata['product']['product'] ?? 0, 'status' => 1]);
+                    if ($result_product) {
+                        if (!order_code_enabled()) {
+                            sm_user(['order_code_disabled']);
+                        }
+                        order_preview($userdata, $result_product, $user['link']);
+                    }
                 } elseif ($text == $key['ok_order']) {
-                    if ($section_status['main']['buy']) {
-                        $product_id = $userdata['product']['product'];
-                        $result_product = $db->get('products', '*', ['id' => $product_id, 'status' => 1]);
+                    if (empty($section_status['main']['buy'])) {
+                        sm_user(['off_buy']);
+                        break;
+                    }
 
-                        if (!$result_product || ($result_product['api'] != 'noapi' && !$db->has('apis', ['name' => $result_product['api'], 'status' => 1]))) {
+                    $product = $db->get('products', '*', ['id' => $userdata['product']['product'], 'status' => 1]);
+                    if (!$product) {
+                        user_set_step();
+                        sm_user(['off_product'], ['home']);
+                        break;
+                    }
+
+                    try {
+                        $placed = place_checkout_order($user, $userdata, $product, (string) $first_name);
+                    } catch (Throwable $error) {
+                        error_log(media_text('diagnostics.order_checkout_failed', ['error' => $error->getMessage()]));
+                        sm_user(['error_order']);
+                        break;
+                    }
+                    switch ($placed['state']) {
+                        case 'unavailable':
                             user_set_step();
                             sm_user(['off_product'], ['home']);
                             break;
-                        }
-
-                        $deduct = $db->update('users_information', ['balance[-]' => $userdata['price']], [
-                            'user_id' => $fid,
-                            'balance[>=]' => $userdata['price'],
-                        ]);
-
-                        if ($deduct && $deduct->rowCount() > 0) {
-                                if ($result_product) {
-                                    if ($result_product['api'] == 'noapi') {
-                                        $extra_data = [
-                                            'product' => [
-                                                'id' => $product_id,
-                                                'service_id' => $result_product['service'],
-                                            ]
-                                        ];
-
-                                        if (isset($userdata['comments']) && !empty($userdata['comments'])) {
-                                            $extra_data['comments'] = $userdata['comments'];
-                                        }
-
-                                        $db->insert('orders', [
-                                            'status' => 'pending',
-                                            'user_id' => $fid,
-                                            'price' => $userdata['price'],
-                                            'count' => $userdata['count'],
-                                            'product[JSON]' => ['category' => getCategoryHierarchy($result_product['category_id'], true), 'product' => json_decode($result_product['name'])],
-                                            'link' => $user['link'],
-                                            'date' => time(),
-                                            'api' => 'noapi',
-                                            'code_api' => 0,
-                                            'extra_data[JSON]' => $extra_data
-                                        ]);
-                                        $code = $db->id();
-                                        if ($code) {
-                                            $old_balance = $user['balance'];
-                                            $new_balance = $old_balance - $userdata['price'];
-
-                                            insertTransaction('orders', $fid, $old_balance, $new_balance, $userdata['price'], 'buy');
-                                            user_set_data([
-                                                'number_order[+]' => 1,
-                                                'amount_spent[+]' => $userdata['price'],
-                                                'step' => 'none',
-                                                'link' => 'none',
-                                                'data[JSON]' => [],
-                                            ]);
-
-                                            sm_channel(
-                                                'channel_order_noapi',
-                                                [
-                                                    'order_receipt',
-                                                    getCategoryHierarchy($result_product['category_id']),
-                                                    $result_product['name'],
-                                                    $first_name,
-                                                    $fid,
-                                                    $userdata['price'],
-                                                    $userdata['count'],
-                                                    $user["link"],
-                                                    $code,
-                                                    $old_balance,
-                                                    $new_balance,
-                                                    'noapi'
-                                                ],
-                                                ['order_noapi', $code, 'pending']
-                                            );
-                                            if ($section_status['buy']['order_msg'] && $settings['channel_ads']) {
-                                                sm_channel('channel_ads', ['order_receipt_channel', getCategoryHierarchy($result_product['category_id']), $result_product['name'], $userdata['count'], $userdata['price'], $idbot], ['successful_order', $idbot]);
-                                            }
-                                            $re = sm_user(['order_receipt_ok', $user["link"], $userdata['count'], $userdata['price'], $code, json_decode($result_product['name'])], ['reorder_link', $product_id]);
-                                            sm_user(['text_order', $settings['text_order']], ['home']);
-                                        } else {
-                                            $db->update('users_information', ['balance[+]' => $userdata['price']], ['user_id' => $fid]);
-                                            $tx = json_encode($db->errorInfo, 448);
-                                            sm_channel('channel_errors', ['db_error', $result_product['name'], $fid, $tx]);
-                                            user_set_step();
-                                            sm_user(['error_order'], ['home']);
-                                        }
-                                    } else {
-                                        $api_info = $db->get('apis', '*', ['name' => $result_product['api'], 'status' => 1]);
-                                        if ($api_info) {
-                                            if ($result_product['confirm']) {
-                                                $extra_data = [
-                                                    'product' => [
-                                                        'id' => $product_id,
-                                                        'service_id' => $result_product['service'],
-                                                    ]
-                                                ];
-
-                                                if (isset($userdata['comments']) && !empty($userdata['comments'])) {
-                                                    $extra_data['comments'] = $userdata['comments'];
-                                                }
-
-                                                $db->insert('orders', [
-                                                    'status' => 'waiting',
-                                                    'user_id' => $fid,
-                                                    'price' => $userdata['price'],
-                                                    'count' => $userdata['count'],
-                                                    'product[JSON]' => ['category' => getCategoryHierarchy($result_product['category_id'], true), 'product' => json_decode($result_product['name'])],
-                                                    'link' => $user['link'],
-                                                    'date' => time(),
-                                                    'api' => $api_info['name'],
-                                                    'code_api' => 0,
-                                                    'extra_data[JSON]' => $extra_data
-                                                ]);
-
-                                                $code = $db->id();
-                                                if ($code) {
-                                                    $old_balance = $user['balance'];
-                                                    $new_balance = $old_balance - $userdata['price'];
-
-                                                    user_set_data([
-                                                        'number_order[+]' => 1,
-                                                        'amount_spent[+]' => $userdata['price'],
-                                                        'step' => 'none',
-                                                        'link' => 'none',
-                                                        'data[JSON]' => [],
-                                                    ]);
-
-
-                                                    insertTransaction('orders', $fid, $old_balance, $new_balance, $userdata['price'], 'buy');
-                                                    sm_channel(
-                                                        'channel_order_api',
-                                                        [
-                                                            'order_receipt',
-                                                            getCategoryHierarchy($result_product['category_id']),
-                                                            $result_product['name'],
-                                                            $first_name,
-                                                            $fid,
-                                                            $userdata['price'],
-                                                            $userdata['count'],
-                                                            $user["link"],
-                                                            $code,
-                                                            $old_balance,
-                                                            $new_balance,
-                                                            $api_info['name']
-                                                        ],
-                                                        ['order_api_confirm', $code, 'pending']
-                                                    );
-
-                                                    if ($section_status['buy']['order_msg'] && $settings['channel_ads']) {
-                                                        sm_channel('channel_ads', ['order_receipt_channel', getCategoryHierarchy($result_product['category_id']), $result_product['name'], $userdata['count'], $userdata['price'], $idbot], ['successful_order', $idbot]);
-                                                    }
-                                                    sm_user(['order_receipt_ok', $user["link"], $userdata['count'], $userdata['price'], $code, json_decode($result_product['name'])], ['reorder_link', $product_id]);
-                                                    sm_user(['text_order', $settings['text_order']], ['home']);
-                                                } else {
-                                                    $db->update('users_information', ['balance[+]' => $userdata['price']], ['user_id' => $fid]);
-                                                    $tx = json_encode($db->errorInfo, 448);
-                                                    sm_channel('channel_errors', ['db_error', $result_product['name'], $fid, $tx]);
-                                                    user_set_step();
-                                                    sm_user(['error_order'], ['home']);
-                                                }
-                                            } else {
-                                                $extra_data = [
-                                                    'product' => [
-                                                        'id' => $product_id,
-                                                        'service_id' => $result_product['service'],
-                                                    ]
-                                                ];
-
-                                                if (isset($userdata['comments']) && !empty($userdata['comments'])) {
-                                                    $extra_data['comments'] = $userdata['comments'];
-                                                }
-
-                                                $db->insert('orders', [
-                                                    'status' => 'pending',
-                                                    'user_id' => $fid,
-                                                    'price' => $userdata['price'],
-                                                    'count' => $userdata['count'],
-                                                    'product[JSON]' => ['category' => getCategoryHierarchy($result_product['category_id'], true), 'product' => json_decode($result_product['name'])],
-                                                    'link' => $user['link'],
-                                                    'date' => time(),
-                                                    'api' => $api_info['name'],
-                                                    'code_api' => 0,
-                                                    'extra_data[JSON]' => $extra_data
-                                                ]);
-
-                                                $code = $db->id();
-                                                if ($code) {
-                                                    $old_balance = $user['balance'];
-                                                    $new_balance = $old_balance - $userdata['price'];
-                                                    user_set_data([
-                                                        'number_order[+]' => 1,
-                                                        'amount_spent[+]' => $userdata['price'],
-                                                        'step' => 'none',
-                                                        'link' => 'none',
-                                                        'data[JSON]' => [],
-                                                    ]);
-                                                    insertTransaction('orders', $fid, $old_balance, $new_balance, $userdata['price'], 'buy');
-
-                                                    sm_channel(
-                                                        'channel_order_api',
-                                                        [
-                                                            'order_receipt',
-                                                            getCategoryHierarchy($result_product['category_id']),
-                                                            $result_product['name'],
-                                                            $first_name,
-                                                            $fid,
-                                                            $userdata['price'],
-                                                            $userdata['count'],
-                                                            $user["link"],
-                                                            $code,
-                                                            $old_balance,
-                                                            $new_balance,
-                                                            $api_info['name']
-                                                        ],
-                                                        ['order_api', $code, 'pending']
-                                                    );
-
-                                                    if ($section_status['buy']['order_msg'] && $settings['channel_ads']) {
-                                                        sm_channel('channel_ads', ['order_receipt_channel', getCategoryHierarchy($result_product['category_id']), $result_product['name'], $userdata['count'], $userdata['price']], ['successful_order']);
-                                                    }
-                                                    sm_user(['order_receipt_ok', $user["link"], $userdata['count'], $userdata['price'], $code, json_decode($result_product['name'])], ['reorder_link', $product_id]);
-                                                    sm_user(['text_order', $settings['text_order']], ['home']);
-                                                } else {
-                                                    $db->update('users_information', ['balance[+]' => $userdata['price']], ['user_id' => $fid]);
-                                                    $tx = json_encode($db->errorInfo, 448);
-                                                    sm_channel('channel_errors', ['db_error', $result_product['name'], $fid, $tx]);
-                                                    user_set_step();
-                                                    sm_user(['error_order'], ['home']);
-                                                }
-                                            }
-                                        } else {
-                                            $db->update('users_information', ['balance[+]' => $userdata['price']], ['user_id' => $fid]);
-                                            sm_user(['off_buy']);
-                                        }
-                                    }
-                                } else {
-                                    $db->update('users_information', ['balance[+]' => $userdata['price']], ['user_id' => $fid]);
-                                    user_set_step();
-                                    sm_channel('channel_errors', ['product_error', $result_product['name'], $fid, $tx]);
-                                    sm_user(['error_order'], ['home']);
-                                }
-                            } else {
-                                user_set_step();
-                                sm_user(['low_balance', $userdata['price'], $user], ['home']);
-                            }
-                    } else {
-                        sm_user(['off_buy']);
+                        case 'discount':
+                            sm_user([$placed['reason']]);
+                            order_preview($placed['draft'], $product, $user['link']);
+                            break;
+                        case 'balance':
+                            sm_user(['low_balance', $placed['amount']], ['ok_order_wallet', $placed['discount'] ? 'remove' : 'add']);
+                            break;
+                        case 'created':
+                            order_send_initial_receipts($placed, $product);
+                            sm_user(['text_order', $settings['text_order']], ['home']);
+                            break;
                     }
                 }
                 break;
             case 'contact':
+                if (!user_needs_phone_verification($user, !empty($section_status['payment']['number']))) {
+                    user_set_step('payment_selection');
+                    sm_user(['payment_selection'], ['payment', $section_status]);
+                    break;
+                }
                 if (isset($message['contact'])) {
                     $contact = $message['contact'];
                     $contact_id = $contact['user_id'];
@@ -1321,7 +1153,7 @@ function user_step()
                         if (strpos($contact_number, '98') !== false || strpos($contact_number, '+98') !== false) {
                             $contactuser = '0' . strrev(substr(strrev($contact_number), 0, 10));
                             if ($section_status['payment']['sms']) {
-                                $decode = json_decode($user['last_sms'], 1);
+                                $decode = user_sms_state($fid);
                                 $lastmsg = $decode['last_sms'];
                                 $code = $decode['c'];
                                 $n = $lastmsg + $settings['delay_time_sms'];
@@ -1330,7 +1162,8 @@ function user_step()
                                     $sms = sendsms($settings['user_sms'], $settings['pas_sms'], $settings['ptid_payment'], $settings['from_number'], $contact_number);
 
                                     if ($sms['result'] == 'OK') {
-                                        user_set_data(['step' => 'send_sms', 'last_sms[JSON]' => ['last_sms' => time(), 'c' => md5($sms['code'])], 'number' => $contactuser . 'off']);
+                                        user_sms_set($fid, md5($sms['code']));
+                                        user_set_data(['step' => 'send_sms', 'number' => $contactuser . 'off']);
                                         sm_user(['payment_authentication_send_sms'], ['back']);
                                     } else {
                                         sm_channel('channel_errors', ['sms_error', json_encode($sms['error'])]);
@@ -1364,19 +1197,34 @@ function user_step()
                 }
                 break;
             case 'send_sms':
+                if (!user_needs_phone_verification($user, !empty($section_status['payment']['number']))) {
+                    user_set_step('payment_selection');
+                    sm_user(['payment_selection'], ['payment', $section_status]);
+                    break;
+                }
+                if (!str_ends_with((string) $user['number'], 'off')) {
+                    user_set_step('contact');
+                    sm_user(['payment_authentication'], ['request_contact']);
+                    break;
+                }
                 $text = convertnumber($text);
                 if (is_numeric($text)) {
-                    $decode = json_decode($user['last_sms'], 1);
-                    $lastmsg = $decode['last_sms'];
+                    $decode = user_sms_state($fid);
                     $code = $decode['c'];
                     if (hash_equals((string) $code, md5($text))) {
                         $contactuser = str_replace('off', '', $user['number']);
 
-                        if (text_contains($user['referral_id'], 'off') !== false) {
-                            $str = str_replace('off', '', $user['referral_id']);
-                            user_set_data(['step' => 'payment_selection', 'number' => $contactuser, 'referral_id' => $str]);
-                        } else {
-                            user_set_data(['step' => 'payment_selection', 'number' => $contactuser]);
+                        $changes = ['step' => 'payment_selection', 'number' => $contactuser];
+                        if (str_ends_with((string) $user['referral_id'], 'off')) {
+                            $changes['referral_id'] = substr($user['referral_id'], 0, -3);
+                        }
+                        $changed = $db->update('users_information', $changes, [
+                            'user_id' => $fid,
+                            'step' => 'send_sms',
+                            'number' => $user['number'],
+                        ]);
+                        if (!$changed->rowCount()) {
+                            break;
                         }
 
                         if ($section_status['payment']['authentication']) {
@@ -1392,17 +1240,23 @@ function user_step()
                 }
                 break;
             case 'up_balance':
-                $text = convertnumber($text);
-                if (is_numeric($text)) {
+                if (user_needs_phone_verification($user, !empty($section_status['payment']['number']))) {
+                    user_set_step('contact');
+                    sm_user(['payment_authentication'], ['request_contact']);
+                    break;
+                }
+                $text = parse_amount($text, false);
+                if ($text !== null) {
                     if ($text >= $settings['min_deposit'] && $text <= $settings['max_deposit']) {
+                        $has_card = normalize_payment_card($user['payment_card']) !== null;
                         $limit_check = check_daily_payment_limit($fid, $text, $user['payment_card']);
 
                         if (!$limit_check['allowed']) {
-                            $remaining_formatted = number_format($limit_check['remaining']);
-                            $daily_total_formatted = number_format($limit_check['daily_total']);
-                            $limit_formatted = number_format($limit_check['limit']);
+                            $remaining_formatted = nformat($limit_check['remaining']);
+                            $daily_total_formatted = nformat($limit_check['daily_total']);
+                            $limit_formatted = nformat($limit_check['limit']);
 
-                            if ($section_status['payment']['verify_card'] and !$user['payment_card']) {
+                            if ($section_status['payment']['verify_card'] && !$has_card) {
                                 sm_user(['daily_limit_exceeded', $limit_formatted, $daily_total_formatted, $remaining_formatted, 1], ['daily_limit_with_verify']);
                                 user_set_step('daily_limit_exceeded');
                             } else {
@@ -1412,59 +1266,57 @@ function user_step()
                             break;
                         }
 
-                        if ($section_status['payment']['verify_card'] and !$user['payment_card'] and $text >= $settings['min_kyc']) {
-                            user_set_step('verify_card');
-                            sm_user(['verify_msg', $settings['text_kyc']], ['back']);
-                        } else {
+                        if (!require_payment_card_verification($user, !empty($section_status['payment']['verify_card']), $text)) {
                             $result = $db->has('payment_gateways', ['status' => 1, 'type' => 'IRT']);
                             if ($result) {
-                                    $ttl = (int) get_option('payment_link_ttl', 3600);
-                                    $min_remaining = (int) get_option('payment_link_min_remaining', 600);
-                                    $recent_threshold = time() - $ttl;
+                                $ttl = (int) get_option('payment_link_ttl', 3600);
+                                $min_remaining = (int) get_option('payment_link_min_remaining', 600);
+                                $recent_threshold = time() - $ttl;
 
-                                    $reuse = false;
-                                    if ($db->has('transactions', [
+                                $reuse = false;
+                                if ($db->has('transactions', [
+                                    'amount' => $text,
+                                    'status' => 2,
+                                    'tracking_code' => 0,
+                                    'type' => 'payment',
+                                    'user_id' => $fid,
+                                    'date[>=]' => $recent_threshold
+                                ])) {
+                                    $getTr = $db->get('transactions', ['id', 'data', 'date'], [
                                         'amount' => $text,
                                         'status' => 2,
                                         'tracking_code' => 0,
                                         'type' => 'payment',
                                         'user_id' => $fid,
                                         'date[>=]' => $recent_threshold
-                                    ])) {
-                                        $getTr = $db->get('transactions', ['id', 'data', 'date'], [
-                                            'amount' => $text,
-                                            'status' => 2,
-                                            'tracking_code' => 0,
-                                            'type' => 'payment',
-                                            'user_id' => $fid,
-                                            'date[>=]' => $recent_threshold
-                                        ]);
-                                        $code = $getTr['id'];
-                                        if ($code) {
-                                            $remaining = ($getTr['date'] + $ttl) - time();
-                                            if ($remaining >= $min_remaining) {
-                                                $reuse = true;
-                                            }
+                                    ]);
+                                    $code = $getTr['id'];
+                                    if ($code) {
+                                        $remaining = ($getTr['date'] + $ttl) - time();
+                                        if ($remaining >= $min_remaining) {
+                                            $reuse = true;
                                         }
                                     }
+                                }
 
-                                    if ($reuse) {
-                                        $result = $db->select('payment_gateways', '*', ['status' => 1, 'type' => 'IRT']);
+                                if ($reuse) {
+                                    $result = $db->select('payment_gateways', '*', ['status' => 1, 'type' => 'IRT']);
 
-                                        $decode = json_decode($getTr['data'], true);
-                                        $decode['payment_type'] = 'IRT';
-                                        $db->update('transactions', ['data[JSON]' => $decode], ['id' => $code]);
+                                    $decode = json_decode($getTr['data'], true);
+                                    $decode['payment_type'] = 'IRT';
+                                    $db->update('transactions', ['data[JSON]' => $decode], ['id' => $code, 'status' => 2]);
 
-                                        sm_user(['payment_text', $user, $code, $text], ['payment_gateways', $result, $text, $dominIR, $code]);
-                                        user_set_step();
+                                    sm_user(['payment_text', $user, $code, $text], ['payment_gateways', $result, $text, $dominIR, $code]);
+                                    user_set_step();
 
-                                        if ($user['payment_card'] > 0) {
-                                            sm_user(['just_card', $user['payment_card']]);
-                                        }
+                                    $cards = user_payment_cards($user);
+                                    if ($cards) {
+                                        sm_user(['just_card', $cards]);
+                                    }
 
-                                        sm_user(['back_pay', $settings['text_payment']], ['home']);
-                                    } else {
-                                        $code = add_tranaction('payment', $fid, $text, ['payment_type' => 'IRT']);
+                                    sm_user(['back_pay', $settings['text_payment']], ['home']);
+                                } else {
+                                    $code = add_tranaction('payment', $fid, $text, ['payment_type' => 'IRT']);
 
                                     if ($code) {
                                         $result = $db->select('payment_gateways', '*', ['status' => 1, 'type' => 'IRT']);
@@ -1472,8 +1324,9 @@ function user_step()
                                         sm_user(['payment_text', $user, $code, $text], ['payment_gateways', $result, $text, $dominIR, $code]);
                                         user_set_step();
 
-                                        if ($user['payment_card'] > 0) {
-                                            sm_user(['just_card', $user['payment_card']]);
+                                        $cards = user_payment_cards($user);
+                                        if ($cards) {
+                                            sm_user(['just_card', $cards]);
                                         }
 
                                         sm_user(['back_pay', $settings['text_payment']], ['home']);
@@ -1501,8 +1354,10 @@ function user_step()
                     $code = $user['data'];
                     $result = $db->has('payment_gateways', ['status' => 1]);
                     if ($result) {
-                        $getTr = $db->get('transactions', '*', ['id' => $code, 'user_id' => $fid]);
+                        $getTr = $db->get('transactions', '*', ['id' => $code, 'user_id' => $fid, 'type' => 'payment', 'status' => 2]);
                         if (!$getTr) {
+                            sm_user(['payment_pending']);
+                            user_set_step();
                             break;
                         }
 
@@ -1512,20 +1367,21 @@ function user_step()
                         $decodecode = json_decode($resultcode['amount'], true);
 
                         $decode['discount'] = $text;
-                        $db->update('transactions', ['data[JSON]' => $decode], ['id' => $getTr['id']]);
+                        $saved = $db->update('transactions', ['data[JSON]' => $decode], ['id' => $getTr['id'], 'status' => 2]);
+                        if (!$saved || !$db->has('transactions', ['id' => $getTr['id'], 'status' => 2])) {
+                            sm_user(['payment_pending']);
+                            user_set_step();
+                            break;
+                        }
 
                         $code = $getTr['id'];
 
-                        $paymentType = 'IRT';
+                        $paymentType = $decode['payment_type'] ?? 'IRT';
                         if ($paymentType == 'IRT') {
                             $dm = $dominIR;
                         } else {
                             $dm = $domin;
                         }
-                        if (isset($decode['payment_type'])) {
-                            $paymentType = $decode['payment_type'];
-                        }
-
                         $result = $db->select('payment_gateways', '*', ['status' => 1, 'type' => $paymentType]);
 
                         $bot->delete_msg($fid, $message_id);
@@ -1537,6 +1393,16 @@ function user_step()
                 }
                 break;
             case 'verify_card':
+                if (normalize_payment_card($user['payment_card']) !== null) {
+                    user_set_step();
+                    sm_user(['card_already_verified'], ['home']);
+                    break;
+                }
+                if ($user['payment_card'] === 'wait') {
+                    user_set_step();
+                    sm_user(['wait_verify_card'], ['home']);
+                    break;
+                }
                 $kycMediaPref = $settings['kyc_media'] ?? 'photo';
                 $hasPhoto = isset($update['message']['photo']);
                 $hasVideo = isset($update['message']['video']);
@@ -1548,47 +1414,42 @@ function user_step()
                     sm_user(['verify_just_video']);
                     break;
                 }
-                if ($kycMediaPref === 'both' && !($hasPhoto || $hasVideo)) {
+                if (!$hasPhoto && !$hasVideo) {
                     sm_user(['vetify_just_photo']);
                     break;
                 }
+                $claim = $db->update('users_information', ['step' => 'none', 'payment_card' => 'wait'], [
+                    'user_id' => $fid,
+                    'step' => 'verify_card',
+                    'payment_card' => $user['payment_card'],
+                ]);
+                if (!$claim->rowCount()) {
+                    break;
+                }
+                $review_chat = $settings['channel_kyc'] ?: admins[0];
+                $caption = $media->atext('payment_verify_caption', [$fid, $first_name, $update['message']['caption'] ?? '']);
+                $review_keys = $media->akeys('verify_keys', $fid);
                 if ($hasPhoto) {
                     $photo = $update['message']['photo'];
-                    $caption = $update['message']['caption'] ?? '';
-                    $file_id = end($photo)['file_id'];
-                    if ($settings['channel_kyc'] != 0) {
-                        $bot->sp($settings['channel_kyc'], $file_id, $media->atext('payment_verify_caption', [$fid, $first_name, $caption]), $media->akeys('verify_keys', $fid));
-                    } else {
-                        $bot->sp(admins['0'], $file_id, $media->atext('payment_verify_caption', [$fid, $first_name, $caption]), $media->akeys('verify_keys', $fid));
-                    }
-                    user_set_data(['step' => 'none', 'payment_card' => 'wait']);
-                    sm_user(['send_verify_ok'], ['home']);
-                } elseif ($hasVideo) {
-                    $video = $update['message']['video'];
-                    $caption = $update['message']['caption'] ?? '';
-                    $file_id = $video['file_id'];
-
-                    if ($settings['channel_kyc'] != 0) {
-                        $bot->bot('sendvideo', [
-                            'chat_id' => $settings['channel_kyc'],
-                            'video' => $file_id,
-                            'caption' => $media->atext('payment_verify_caption', [$fid, $first_name, $caption]),
-                            'parse_mode' => 'Html',
-                            'reply_markup' => json_encode($media->akeys('verify_keys', $fid)),
-                        ]);
-                    } else {
-                        $bot->bot('sendvideo', [
-                            'chat_id' => admins['0'],
-                            'video' => $file_id,
-                            'caption' => $media->atext('payment_verify_caption', [$fid, $first_name, $caption]),
-                            'parse_mode' => 'Html',
-                            'reply_markup' => json_encode($media->akeys('verify_keys', $fid)),
-                        ]);
-                    }
-                    user_set_data(['step' => 'none', 'payment_card' => 'wait']);
+                    $sent = $bot->sp($review_chat, end($photo)['file_id'], $caption, $review_keys);
+                } else {
+                    $sent = $bot->bot('sendvideo', [
+                        'chat_id' => $review_chat,
+                        'video' => $update['message']['video']['file_id'],
+                        'caption' => $caption,
+                        'parse_mode' => 'Html',
+                        'reply_markup' => json_encode($review_keys),
+                    ]);
+                }
+                if (!empty($sent['ok'])) {
                     sm_user(['send_verify_ok'], ['home']);
                 } else {
-                    sm_user(['vetify_just_photo']);
+                    $db->update('users_information', ['step' => 'verify_card', 'payment_card' => '0'], [
+                        'user_id' => $fid,
+                        'step' => 'none',
+                        'payment_card' => 'wait',
+                    ]);
+                    sm_user(['verify_send_failed'], ['back']);
                 }
                 break;
             case 'daily_limit_exceeded':
@@ -1608,7 +1469,6 @@ function user_step()
                 break;
 
             default:
-                # code...
                 break;
         }
     } else {

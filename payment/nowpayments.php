@@ -1,7 +1,6 @@
 <?php
 $paymentEn = 'nowpayments';
-$paymentFa = 'nowpayments';
-$base_url = 'https://' . $domin . '/payment/show.php?NOK&idbot=' . $idbot;
+$base_url = payment_fail_url('error');
 
 $url_1 = "https://api.nowpayments.io/v1/invoice";
 $url_2 = "https://api.nowpayments.io/v1/payment/";
@@ -19,10 +18,11 @@ if ($type === 'get') {
             define('now_key', $key);
             define('now_ipn', $ipn);
 
-            $dollar_price = get_option('usd_rate', 1);
-            $dollar_price = (is_numeric($dollar_price) && $dollar_price > 0) ? $dollar_price : 1;
-            $amount = $amount / $dollar_price;
-            $amount = (string) round_up($amount, '-0.01');
+            $amount = toman_to_usd($amount);
+            if ($amount === null) {
+                sm_channel('channel_errors', ['error_getway_get', $paymentEn, 'Invalid payment amount']);
+                redirect($base_url);
+            }
             $decode_data['price_amount'] = $amount;
 
             $data_transaction = [
@@ -30,9 +30,9 @@ if ($type === 'get') {
                 'price_amount' => $amount,
                 'price_currency' => 'usd',
                 'order_description' => "User : " . $fid,
-                'ipn_callback_url' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=ipn',
-                'success_url' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=OK',
-                'cancel_url' => "https://" . $domin . '/payment/index.php?file=' . $paymentEn . '&code=' . $code . '&action=back&status=NOK',
+                'ipn_callback_url' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'ipn']),
+                'success_url' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'OK']),
+                'cancel_url' => payment_url($domin, $paymentEn, $code, 'back', ['status' => 'NOK']),
                 'is_fee_paid_by_user' => false
             ];
 
@@ -40,7 +40,6 @@ if ($type === 'get') {
 
             if ($result['error']) {
                 sm_channel('channel_errors', ['curl_payment_error', $paymentEn, $result['error']]);
-                $base_url .= '&msg=' . $media->text('error', $paymentEn);
                 redirect($base_url);
             } else {
                 $response = is_array($result['response'] ?? null) ? $result['response'] : [];
@@ -62,8 +61,7 @@ if ($type === 'get') {
                     redirect_payment($url_3 . $trackid);
                 } else {
                     $msg = $response['errors']['message'] ?? 'Unknown error';
-                    sm_channel('error_getway_get', [$paymentEn, $msg]);
-                    $base_url .= '&msg=' . $media->text('error', $paymentEn);
+                    sm_channel('channel_errors', ['error_getway_get', $paymentEn, $msg]);
                     redirect($base_url);
                 }
             }
@@ -74,7 +72,7 @@ if ($type === 'get') {
                 $trackid = $payment['tracking_code'];
                 redirect_payment($url_3 . $trackid);
             } else {
-                $base_url .= '&msg=' . $media->text('error_getway', $paymentEn);
+                $base_url = payment_fail_url('gateway');
                 redirect($base_url);
             }
             break;
@@ -162,8 +160,7 @@ if ($type === 'get') {
                         }
                     }
                 } else {
-                    // If payment is finished but already recorded as confirmed in DB,
-                    // avoid re-sending bot messages: redirect user to success page.
+                    // already confirmed: do not resend messages, go to the success page
                     if ($step == '1') {
                         header('Location: https://' . $domin . '/payment/show.php?OK&code=' . $payment['tracking_code'] . '&idbot=' . $idbot);
                         exit;
@@ -177,36 +174,37 @@ if ($type === 'get') {
     }
 }
 
-/**
- * Function to handle cURL requests
- */
 
 function sendCurlRequest($url, $data = [])
 {
-    $headers = [
-        "accept: application/json",
-        "content-type: application/json",
-        'X-API-KEY: ' . now_key,
-    ];
-
-    $ch = curl_init();
+    $headers = ['Accept: application/json', 'X-API-KEY: ' . now_key];
+    $ch = curl_init($url);
 
     if (empty($data)) {
         curl_setopt($ch, CURLOPT_HTTPGET, true);
     } else {
+        $headers[] = 'Content-Type: application/json';
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
     }
 
-    curl_setopt($ch, CURLOPT_URL, $url);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_HTTPHEADER => $headers,
+    ]);
     $result = curl_exec($ch);
     $err = curl_error($ch);
+    $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    $response = json_decode($result, true);
-
-    return ['response' => $response, 'error' => $err];
+    return [
+        'response' => is_string($result) ? json_decode($result, true) : null,
+        'error' => $err,
+        'http_code' => $http_code,
+    ];
 }
