@@ -696,6 +696,18 @@ function order_deliver_status($id): void
     $registration_sent = empty($messages['managed']) || !empty($messages['user']) || order_send_user_receipt($order);
     $successful = $registration_sent && order_deliver_user_notices($order, $messages);
     $channel = $order['api'] === 'noapi' ? 'channel_order_noapi' : 'channel_order_api';
+    $stored_admin_messages = order_message_slots($messages, 'admin') + order_message_slots($messages, 'error');
+    if ($stored_admin_messages) {
+        $recipients = channel_notice_admins($channel);
+        $revoked = array_filter($stored_admin_messages, static function ($message) use ($recipients) {
+            $chat = (string) ($message['chat'] ?? '');
+            return !channel_is_custom($chat) && !in_array($chat, $recipients, true);
+        });
+        if ($revoked) {
+            $messages = array_diff_key($messages, $revoked);
+            order_update_receipt_messages($id, fn (array $current) => array_diff_key($current, $revoked));
+        }
+    }
     $revision = (int) $order['revision'];
     $issue = in_array($order['status'], ['send_failed', 'needs_review'], true);
     $reported = array_filter(order_message_slots($messages, 'error'), fn ($message) => (int) ($message['reported_revision'] ?? -1) === $revision);

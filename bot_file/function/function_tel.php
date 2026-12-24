@@ -71,7 +71,7 @@ function sm_channel($channel, $text, $keyboard = null): array
     return send_channel_notice($channel, fn ($target) => $bot->sm($target, $content, $markup));
 }
 
-// Private copies go only to the owners and admins who have access to the section.
+// Only current admins receive private copies. Configured owners have access to every section.
 function channel_notice_admins(?string $channel = null): array
 {
     global $db;
@@ -85,16 +85,20 @@ function channel_notice_admins(?string $channel = null): array
         'channel_transaction' => ['main', 'payments'],
         default => null,
     };
-    $ids = array_map('strval', admins);
-    if ($channel === null || $permission !== null) {
-        foreach ($db->select('admins', ['user_id', 'access']) ?: [] as $admin) {
-            $access = json_decode($admin['access'] ?? '', true);
-            if ($permission === null || !empty($access[$permission[0]][$permission[1]])) {
-                $ids[] = (string) $admin['user_id'];
-            }
+    $owners = array_map('strval', admins);
+    $ids = [];
+    foreach ($db->select('admins', ['user_id', 'access']) ?: [] as $admin) {
+        $id = (string) $admin['user_id'];
+        if (!ctype_digit($id) || $id === '0') {
+            continue;
+        }
+        $access = json_decode($admin['access'] ?? '', true);
+        if ($channel === null || in_array($id, $owners, true)
+            || ($permission !== null && !empty($access[$permission[0]][$permission[1]]))) {
+            $ids[] = $id;
         }
     }
-    return array_unique($ids);
+    return $ids;
 }
 
 function send_channel_notice(string $channel, callable $send, ?string $fallback_section = null): array
