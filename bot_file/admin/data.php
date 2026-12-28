@@ -1956,12 +1956,7 @@ function admin_data_step()
         case 'sendall_preview':
             check_allow('sendall');
             $job = $db->get('jobs', '*', ['step[!]' => 'none']);
-            if ($job) {
-                sendallmsg($fid, $job);
-                alert_admin(['sendall_preview_sent']);
-            } else {
-                alert_admin(['sendall_status_empty']);
-            }
+            alert_admin([$job ? sendallmsg($fid, $job) : 'sendall_status_empty']);
             break;
 
         case 'sendall_pause':

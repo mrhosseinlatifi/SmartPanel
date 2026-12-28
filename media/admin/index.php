@@ -483,14 +483,19 @@ trait main_admin_text
 اگر پیام دیگری از این آلبوم مانده، صبر کنید تا دریافت شود، سپس دکمه تأیید را بزنید:";
                 break;
             case 'sendall_7':
-                $t = "🔢 عدد فعلی: {$data}
-برای تغییر، عدد جدید را ارسال کنید.
+                [$current, $limit] = $data;
+                $t = "🔢 عدد فعلی: {$current}
+برای تغییر، عدد جدید را تا سقف {$limit} ارسال کنید.
 محدودیت تلگرام برای ارسال پیام و غیره 30 درخواست در هر ثانیه است.";
                 break;
             case 'sendall_8':
-                $t = "🔢 عدد فعلی: {$data}
-برای تغییر، عدد جدید را ارسال کنید.
+                [$current, $limit] = $data;
+                $t = "🔢 عدد فعلی: {$current}
+برای تغییر، عدد جدید را تا سقف {$limit} ارسال کنید.
 محدودیت تلگرام برای فوروارد 2000 فوروارد در هر ساعت است.";
+                break;
+            case 'sendall_batch_limit':
+                $t = "حداکثر مقدار مجاز {$data} است. عدد جدید را ارسال کنید.";
                 break;
             case 'sendall_9':
                 $t = "✅ {$data} ثبت شد.";
@@ -507,6 +512,7 @@ trait main_admin_text
                 $last = $data[5] ? jdate('Y/m/d H:i', $data[5]) : '-';
                 $audience = $data[6];
                 $failed = $data[7] ? "\n⚠️ ارسال ناموفق: {$data[7]} نفر" : '';
+                $estimated_finish = isset($data[8]) ? jdate('Y/m/d H:i', $data[8]) : 'فعلاً نامشخص';
                 $percent = $total > 0 ? round(($sent / $total) * 100) : 0;
                 $t = "📊 وضعیت ارسال همگانی
 
@@ -515,10 +521,20 @@ trait main_admin_text
 📶 وضعیت: {$status_label}
 ✅ ارسال شده: {$sent} از {$total} نفر ({$percent}٪)
 ⏳ باقی‌مانده: {$remaining} نفر{$failed}
-🕐 آخرین فعالیت: {$last}";
+🕐 آخرین فعالیت: {$last}
+🏁 پایان تقریبی: {$estimated_finish}";
                 break;
             case 'sendall_status_empty':
                 $t = "در حال حاضر هیچ ارسال همگانی در صف یا در حال اجرا نیست.";
+                break;
+            case 'sendall_invalid_info':
+                $t = 'اطلاعات این ارسال همگانی ناقص یا نامعتبر است.';
+                break;
+            case 'sendall_payload_too_large':
+                $t = 'حجم پیام برای صف ارسال همگانی زیاد است. پیام را کوتاه‌تر کنید یا در چند ارسال جداگانه بفرستید.';
+                break;
+            case 'sendall_preview_failed':
+                $t = 'پیش‌نمایش ارسال همگانی به مقصد نرسید.';
                 break;
             case 'sendall_preview_sent':
                 $t = "✅ نمونه پیام برای شما ارسال شد.";

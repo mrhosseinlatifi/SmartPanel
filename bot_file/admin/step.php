@@ -223,33 +223,41 @@ function admin_steps()
             }
             break;
         case 'sendall_4':
-            if ($text == $key_admin['back_admin_before']) {
-                check_allow('sendall');
-                admin_step('sendall');
-                $sendstep = $db->has('jobs', ['step[!]' => "none"]);
-                ($sendstep) ? sm_admin(['sendall_1', 1], ['send_panel']) : sm_admin(['sendall_1', 0], ['send_panel']);
-            } else {
-                if ($text == $key_admin['sendall_edit_sendall']) {
+        case 'sendall_5':
+            $batch_limits = ['sall' => 300, 'fall' => 100];
+            if ($astep === 'sendall_4') {
+                if ($text == $key_admin['back_admin_before']) {
+                    check_allow('sendall');
+                    admin_step('sendall');
+                    $sendstep = $db->has('jobs', ['step[!]' => "none"]);
+                    ($sendstep) ? sm_admin(['sendall_1', 1], ['send_panel']) : sm_admin(['sendall_1', 0], ['send_panel']);
+                } elseif ($text == $key_admin['sendall_edit_sendall']) {
                     admin_data(['step' => 'sendall_5', 'data' => 'sall']);
-                    sm_admin(['sendall_7', $settings['sall']], ['back_panel']);
+                    sm_admin(['sendall_7', $settings['sall'], $batch_limits['sall']], ['back_panel']);
                 } elseif ($text == $key_admin['sendall_edit_forall']) {
                     admin_data(['step' => 'sendall_5', 'data' => 'fall']);
-                    sm_admin(['sendall_8', $settings['fall']], ['back_panel']);
+                    sm_admin(['sendall_8', $settings['fall'], $batch_limits['fall']], ['back_panel']);
                 }
+                break;
             }
-            break;
-        case 'sendall_5':
             if ($text == $key_admin['back_admin_before']) {
                 admin_step('sendall_4');
                 sm_admin(['sendall_4', $settings['sall'], $settings['fall']], ['sendall_edit']);
-            } else {
-                $text = convertnumber($text);
-                if (is_numeric($text)) {
-                    update_option($admin['data'], $text);
-                    admin_step('sendall_4');
-                    sm_admin(['sendall_9', $text], ['sendall_edit']);
-                }
+                break;
             }
+            $text = convertnumber($text);
+            $option = $admin['data'];
+            $limit = $batch_limits[$option] ?? null;
+            if ($limit === null || !is_numeric($text)) {
+                break;
+            }
+            if ($text > $limit) {
+                sm_admin(['sendall_batch_limit', $limit], ['back_panel']);
+                break;
+            }
+            update_option($option, $text);
+            admin_step('sendall_4');
+            sm_admin(['sendall_9', $text], ['sendall_edit']);
             break;
         case 'userinfo':
             $text = convertnumber($text);

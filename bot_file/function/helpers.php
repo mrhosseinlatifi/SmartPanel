@@ -1,5 +1,15 @@
 <?php
 
+function log_diagnostic_once(string $key, string $message): void
+{
+    static $logged = [];
+    if (isset($logged[$key])) {
+        return;
+    }
+    $logged[$key] = true;
+    error_log(mb_strcut(str_replace(["\r", "\n"], ' ', $message), 0, 500, 'UTF-8'));
+}
+
 // Only the actual connection peer is used; forwarded client headers cannot prove a local request.
 function webhook_request_from_same_host(array $server): bool
 {

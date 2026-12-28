@@ -65,7 +65,7 @@ function order_process_dispatch(array $order, api $api): void
         try {
             $result = $api->add_order($supplier, $service, $order['link'], $order['count'], $details['comments'] ?? null);
         } catch (Throwable $error) {
-            error_log(media_text('diagnostics.order_dispatch_failed', ['order' => $id, 'error' => $error->getMessage()]));
+            log_diagnostic_once('orders.dispatch.' . $order['api'], media_text('diagnostics.order_dispatch_failed', ['order' => $id, 'error' => $error->getMessage()]));
             $result = ['result' => false, 'definitive' => false, 'error' => media_text('jobs.dispatch_uncertain')];
         }
     }
@@ -244,7 +244,7 @@ function order_flush_notifications(): void
         try {
             order_publish_status($order['id']);
         } catch (Throwable $error) {
-            error_log(media_text('diagnostics.order_notice_failed', ['order' => $order['id'], 'error' => $error->getMessage()]));
+            log_diagnostic_once('orders.notice', media_text('diagnostics.order_notice_failed', ['order' => $order['id'], 'error' => $error->getMessage()]));
         }
     }
 }

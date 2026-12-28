@@ -1,4 +1,5 @@
 <?php
+require_once dirname(__DIR__) . '/bot_file/function/helpers.php';
 require_once dirname(__DIR__) . '/bot_file/function/runtime_perf.php';
 require_once dirname(__DIR__) . '/media/messages.php';
 class hkbot
@@ -196,7 +197,8 @@ class hkbot
 	private function build_rich($content, $rtl, $mode)
 	{
 		if (!is_string($content) && !is_numeric($content)) {
-			error_log(media_text('diagnostics.telegram_rich_invalid_content', ['type' => gettype($content), 'content' => var_export($content, true)]));
+			log_diagnostic_once('telegram.rich_content', media_text('diagnostics.telegram_rich_invalid_content', ['type' => gettype($content)]));
+			$content = '';
 		}
 		$mode = ($mode === 'markdown') ? 'markdown' : 'html';
 		$content = (string) $content;
@@ -211,7 +213,7 @@ class hkbot
 		}
 		$json = json_encode($rich, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 		if ($json === false) {
-			error_log(media_text('diagnostics.telegram_rich_encode_failed', ['error' => json_last_error_msg()]));
+			log_diagnostic_once('telegram.rich_encode', media_text('diagnostics.telegram_rich_encode_failed', ['error' => json_last_error_msg()]));
 		}
 		return $json;
 	}
@@ -385,7 +387,7 @@ class hkbot
 			$connection = curl_init();
 			if ($connection === false) {
 				$connection = null;
-				error_log(media_text('diagnostics.telegram_curl_init_failed'));
+				log_diagnostic_once('telegram.curl_init', media_text('diagnostics.telegram_curl_init_failed'));
 				return false;
 			}
 		}
@@ -411,15 +413,15 @@ class hkbot
 			if (strpos($error, 'getaddrinfo') !== false) {
 				$errorMsg .= media_text('diagnostics.telegram_dns_failed');
 			}
-			error_log($errorMsg);
+			log_diagnostic_once('telegram.curl', $errorMsg);
 		} elseif ($response === false || empty($response)) {
-			error_log(media_text('diagnostics.telegram_empty_http_response', ['status' => $httpCode]));
+			log_diagnostic_once('telegram.empty_response', media_text('diagnostics.telegram_empty_http_response', ['status' => $httpCode]));
 		} else {
 			$decoded = json_decode($response, true);
 			if ($decoded === null && json_last_error() !== JSON_ERROR_NONE) {
-				error_log(media_text('diagnostics.telegram_json_decode_failed', [
+				log_diagnostic_once('telegram.invalid_json', media_text('diagnostics.telegram_json_decode_failed', [
 					'error' => json_last_error_msg(),
-					'response' => substr($response, 0, 200),
+					'status' => $httpCode,
 				]));
 				$decoded = false;
 			}

@@ -595,16 +595,21 @@ function alert_admin($text, $force = false)
     return $bot->alert($call_back_id, $textContent, $force);
 }
 
-function sendallmsg($id, $data)
+function sendallmsg($id, array $data): string
 {
     global $bot;
     if (!in_array($data['step'], ['sendall', 'fwd'], true)) {
-        $bot->sm($id, media_admin_instance()->atext('sendall_unknown_step'));
-        return;
+        return 'sendall_unknown_step';
     }
 
-    [$method, $params] = broadcast_message_call($data['step'], json_decode($data['info'], true), $id);
-    $bot->bot($method, $params);
+    $info = broadcast_job_info($data);
+    if ($info === null) {
+        return 'sendall_invalid_info';
+    }
+
+    [$method, $params] = broadcast_message_call($data['step'], $info, $id);
+    $response = $bot->bot($method, $params);
+    return empty($response['ok']) ? 'sendall_preview_failed' : 'sendall_preview_sent';
 }
 
 function broadcast_filter_options(): array
@@ -742,6 +747,42 @@ function broadcast_content(array $message, string $field): array
     return $entities ? [$field => $raw, $entities_field => $entities] : [$field => $raw];
 }
 
+function broadcast_job_info(array $job): ?array
+{
+    $info = json_decode($job['info'] ?? '', true);
+    if (!is_array($info) || !is_array($info['audience'] ?? []) || !is_array($info['delivery_retries'] ?? [])) {
+        return null;
+    }
+
+    if ($job['step'] === 'fwd') {
+        $ids = $info['message_ids'] ?? [$info['msgid'] ?? null];
+        return isset($info['from_chat']) && is_array($ids) && $ids && !in_array(null, $ids, true) ? $info : null;
+    }
+
+    $send = $info['send'] ?? null;
+    if ($job['step'] !== 'sendall' || !is_string($send) || $send === '' || !is_array($info['content'] ?? [])) {
+        return null;
+    }
+    $valid = match ($send) {
+        'sm' => isset($info['content']['text']) || isset($info['text']),
+        'sendmediagroup' => is_array($info['files'] ?? null) && !empty($info['files']),
+        default => isset($info['type_file'], $info['file_id']),
+    };
+    return $valid ? $info : null;
+}
+
+function encode_broadcast_info(array $info): string
+{
+    return json_encode($info, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+}
+
+function broadcast_retry_capacity(array $info): int
+{
+    unset($info['delivery_retries'], $info['selection_complete'], $info['last_user_id'], $info['attempted']);
+    // jobs.info is TEXT. Leave room for progress fields and 64 bytes per pending recipient.
+    return max(0, intdiv(65535 - strlen(encode_broadcast_info($info)) - 128, 64));
+}
+
 function broadcast_message_call(string $step, array $info, $user): array
 {
     $params = ['chat_id' => $user];
@@ -775,7 +816,7 @@ function broadcast_message_call(string $step, array $info, $user): array
 
     $content = $info['content'] ?? ($info['send'] === 'sm'
         ? ['text' => $info['text'], 'parse_mode' => 'HTML']
-        : ['caption' => $info['caption']]);
+        : ['caption' => $info['caption'] ?? '']);
     foreach (['entities', 'caption_entities'] as $field) {
         if (isset($content[$field])) {
             $content[$field] = json_encode($content[$field]);
@@ -869,12 +910,50 @@ function queue_broadcast(string $step, array $info, array $audience): string
         }
 
         $info['audience'] = $audience;
-        $db->insert('jobs', ['step' => $step, 'info[JSON]' => $info, 'user' => 0, 'admin' => $fid]);
+        if (broadcast_retry_capacity($info) === 0) {
+            return 'sendall_payload_too_large';
+        }
+        $db->insert('jobs', ['step' => $step, 'info' => encode_broadcast_info($info), 'user' => 0, 'admin' => $fid]);
         return 'sendall_5';
     } finally {
         $db->update('admins', ['step' => 'sendall', 'data' => 'none'], ['user_id' => $fid, 'step' => $astep]);
         $db->query('SELECT RELEASE_LOCK(:name)', [':name' => $lock_name])->closeCursor();
     }
+}
+
+function broadcast_estimated_finish_at(array $job, array $info, int $new_recipients): ?int
+{
+    $retry_capacity = broadcast_retry_capacity($info);
+    if (!empty($job['paused']) || $retry_capacity === 0) {
+        return null;
+    }
+
+    $batch_size = max(1, (int) get_option($job['step'] === 'fwd' ? 'fall' : 'sall'));
+    $selection_size = min($batch_size, $retry_capacity);
+    $interval = 60; // The installer schedules the broadcast cron once per minute.
+    $now = time();
+    $last_cron = (int) get_option('last_cron_send');
+    $run_at = max($now, ($last_cron ?: $now) + $interval);
+
+    // The worker clears pending retries before selecting any new recipients.
+    $retry_times = array_column($info['delivery_retries'] ?? [], 'at');
+    sort($retry_times, SORT_NUMERIC);
+    $slots = $batch_size;
+    foreach ($retry_times as $ready_at) {
+        $ready_at = (int) $ready_at;
+        if ($ready_at > $run_at || $slots === 0) {
+            $intervals = max(1, (int) ceil(($ready_at - $run_at) / $interval));
+            $run_at += $intervals * $interval;
+            $slots = $batch_size;
+        }
+        --$slots;
+    }
+
+    if ($new_recipients === 0) {
+        return $run_at;
+    }
+    $subsequent_runs = intdiv($new_recipients - 1, $selection_size) + (int) !empty($retry_times);
+    return $run_at + $subsequent_runs * $interval;
 }
 
 function render_sendall_status($msgid = null)
@@ -889,16 +968,23 @@ function render_sendall_status($msgid = null)
         return edt_admin(['sendall_status_empty'], ['back_panel_inline'], $msgid);
     }
 
-    $info = json_decode($job['info'], true) ?: [];
+    $paused = (int) ($job['paused'] ?? 0);
+    $kb_args = ['sendall_status_kb', $paused];
+    $info = broadcast_job_info($job);
+    if ($info === null) {
+        return $msgid === null
+            ? sm_admin(['sendall_invalid_info'], $kb_args)
+            : edt_admin(['sendall_invalid_info'], $kb_args, $msgid);
+    }
     $audience = $info['audience'] ?? [];
     $sent = (int) $job['user'];
     $attempted = $info['attempted'] ?? $sent;
     $recipients = !empty($info['selection_complete']) ? 0 : (int) broadcast_recipient_query($audience, $info['last_user_id'] ?? null)->fetchColumn();
     $pending = count($info['delivery_retries'] ?? []);
-    $remaining = (isset($info['audience']) ? $recipients : max(0, $recipients - $sent)) + $pending;
+    $new_recipients = isset($info['audience']) ? $recipients : max(0, $recipients - $sent);
+    $remaining = $new_recipients + $pending;
     $failed = isset($info['audience']) ? max(0, $attempted - $sent - $pending) : 0;
     $usersCount = $sent + $remaining + $failed;
-    $paused = (int) ($job['paused'] ?? 0);
     $status_label = $paused ? $key_admin['sendall_status_state']['paused'] : $key_admin['sendall_status_state']['active'];
 
     if ($job['step'] === 'fwd') {
@@ -907,8 +993,8 @@ function render_sendall_status($msgid = null)
         $type_label = $key_admin['sendall_type_label'][$info['send'] ?? ''] ?? $key_admin['sendall_type_label']['default'];
     }
 
-    $args = ['sendall_status', $type_label, $sent, $usersCount, $remaining, $status_label, (int) $job['last_job'], broadcast_audience_label($audience), $failed];
-    $kb_args = ['sendall_status_kb', $paused];
+    $estimated_finish = broadcast_estimated_finish_at($job, $info, $new_recipients);
+    $args = ['sendall_status', $type_label, $sent, $usersCount, $remaining, $status_label, (int) $job['last_job'], broadcast_audience_label($audience), $failed, $estimated_finish];
 
     if ($msgid === null) {
         return sm_admin($args, $kb_args);

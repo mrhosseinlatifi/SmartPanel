@@ -607,6 +607,9 @@ function admin_log_db(string $op, string $table, $data, $where): void
     if ($table === 'transactions' && $op === 'insert') {
         return;
     }
+    if ($table === 'jobs') {
+        unset($data['info'], $data['info[JSON]']);
+    }
 
     $set = [];
     foreach ((array) $data as $k => $v) {

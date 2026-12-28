@@ -13,6 +13,14 @@ class api
 		$this->connect_timeout = $connect_timeout;
 	}
 
+	private function logFailure(string $operation, array $supplier, string $error): void
+	{
+		$name = $supplier['name'];
+		log_diagnostic_once("supplier.$operation.$name", media_text('diagnostics.supplier_operation_failed', [
+			'operation' => $operation, 'api' => $name, 'error' => $error,
+		]));
+	}
+
 	public function balance($api)
 	{
 		if ($api['smart_panel']) {
@@ -23,7 +31,7 @@ class api
 				$b = nformat($result['data']['balance'] ?? 0, 5, '.', ',') . ' ' . strtoupper($result['data']['currency'] ?? '');
 				return ['result' => true, 'balance' => $b];
 			} else {
-				error_log(media_text('diagnostics.supplier_balance_failed', ['error' => $result['data']['error'], 'api' => $api['name']]));
+				$this->logFailure('balance', $api, $result['data']['error']);
 				return ['result' => false, 'balance' => media_text('admin.supplier_balance_error')];
 			}
 		}
@@ -43,7 +51,7 @@ class api
 			if ($result['result']) {
 				return ['result' => true, 'data' => $result['data']];
 			} else {
-				error_log(media_text('diagnostics.supplier_status_failed', ['error' => $result['data']['error'], 'id' => $id, 'api' => $api['name']]));
+				$this->logFailure('status', $api, $result['data']['error']);
 				return ['result' => false, 'error' => $result['data']['error']];
 			}
 		}
@@ -63,11 +71,7 @@ class api
 			if ($result['result']) {
 				return ['result' => true, 'data' => $result['data']];
 			} else {
-				error_log(media_text('diagnostics.supplier_batch_status_failed', [
-					'error' => $result['data']['error'],
-					'ids' => json_encode($ids),
-					'api' => $api['name'],
-				]));
+				$this->logFailure('status', $api, $result['data']['error']);
 				return ['result' => false, 'error' => $result['data']['error']];
 			}
 		}
@@ -96,7 +100,7 @@ class api
 			} else {
 				$error = $result['data']['error'] ?? media_text('admin.supplier_order_id_missing');
 				$error = is_scalar($error) ? (string) $error : json_encode($error);
-				error_log(media_text('diagnostics.supplier_order_failed', ['error' => $error, 'service' => $service, 'api' => $api['name']]));
+				$this->logFailure('add', $api, $error);
 				return ['result' => false, 'error' => $error, 'definitive' => !$result['result'] && !empty($result['definitive'])];
 			}
 		}
@@ -119,7 +123,7 @@ class api
 				}
 				return $result;
 			} else {
-				error_log(media_text('diagnostics.supplier_services_failed', ['error' => $result['data']['error'], 'api' => $api['name']]));
+				$this->logFailure('services', $api, $result['data']['error']);
 				return ['result' => false, 'error' => $result['data']['error']];
 			}
 		}
@@ -252,7 +256,6 @@ class api
 		}
 
 		if ($curl_errno || $response === false || $response === '') {
-			error_log(media_text('diagnostics.supplier_request_failed', ['code' => $curl_errno, 'error' => $curl_error, 'url' => $url]));
 			return ['result' => false, 'definitive' => !$result['redirected'] && in_array($curl_errno, [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT], true), 'data' => ['error' => $curl_error ?: media_text('admin.supplier_empty_response')]];
 		}
 
@@ -260,15 +263,9 @@ class api
 		if (!is_array($decoded)) {
 			if (str_contains($response, '_dgjsc')) {
 				$error = 'JavaScript cookie challenge';
-				error_log($error . ' - host: ' . $host);
 				return ['result' => false, 'definitive' => false, 'data' => ['error' => $error]];
 			}
 
-			error_log(media_text('diagnostics.supplier_json_decode_failed', [
-				'error' => json_last_error() === JSON_ERROR_NONE ? 'Unexpected JSON data type' : json_last_error_msg(),
-				'response' => substr($response, 0, 500),
-				'url' => $url,
-			]));
 			$error = ($http_code < 200 || $http_code >= 300)
 				? media_text('admin.supplier_http_status_detail', ['status' => $http_code, 'detail' => trim(substr($response, 0, 500))])
 				: media_text('admin.supplier_invalid_json');
@@ -278,7 +275,6 @@ class api
 		if ($http_code < 200 || $http_code >= 300) {
 			$error = $decoded['error'] ?? media_text('admin.supplier_http_status', ['status' => $http_code]);
 			$error = is_scalar($error) ? (string) $error : json_encode($error, JSON_UNESCAPED_UNICODE);
-			error_log(media_text('diagnostics.supplier_http_request_failed', ['status' => $http_code, 'error' => $error, 'url' => $url]));
 			return ['result' => false, 'definitive' => $http_code >= 400 && $http_code < 500 && isset($decoded['error']), 'data' => ['error' => $error, 'response' => $decoded]];
 		}
 
