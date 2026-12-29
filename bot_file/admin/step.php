@@ -14,6 +14,34 @@ function admin_steps()
             exit;
             break;
     }
+
+    if (in_array($astep, ['userinfo', 'userinfo_2', 'userinfo_cards', 'userinfo_3', 'userinfo_4'], true)) {
+        check_allow('userinfo');
+    }
+    if (in_array($astep, ['userinfo_2', 'userinfo_cards', 'userinfo_3', 'userinfo_4'], true)) {
+        $admin_data = json_decode($admin['data'] ?? '', true);
+        $id = filter_var($admin_data['user_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $profile_user = $id !== false ? get_user($id) : null;
+        if (!$profile_user) {
+            admin_data(['step' => 'userinfo', 'data' => 'none']);
+            sm_admin(['userinfo_4'], ['back_panel_all']);
+            return;
+        }
+
+        // Telegram can still deliver a button from the profile keyboard while a sub-menu is open.
+        if (in_array($text, [
+            $key_admin['userinfo'], $key_admin['userinfo_pm'], $key_admin['userinfo_dis'],
+            $key_admin['userinfo_up'], $key_admin['userinfo_down'], $key_admin['userinfo_card'],
+            $key_admin['userinfo_phone'], $key_admin['userinfo_ref'], $key_admin['userinfo_ban'], $key_admin['userinfo_unban'],
+        ], true)) {
+            $astep = 'userinfo_2';
+            $admin_data = ['user_id' => $id];
+        } elseif (in_array($text, [$key_admin['userinfo_card_add'], $key_admin['userinfo_card_remove']], true)
+            && in_array($admin_data['type'] ?? '', ['set_card', 'remove_card'], true)) {
+            $astep = 'userinfo_cards';
+        }
+    }
+
     switch ($astep) {
         case 'sendall_audience':
         case 'sendall_target':
@@ -260,25 +288,29 @@ function admin_steps()
             sm_admin(['sendall_9', $text], ['sendall_edit']);
             break;
         case 'userinfo':
-            $text = convertnumber($text);
-            if (is_numeric($text)) {
-                $result = $db->get('users_information', '*', ['OR' => ['user_id' => $text, 'number' => $text]]);
-                if ($result) {
-                    $id = $result['user_id'];
-                    $name = $bot->getChatMember($id);
-                    admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
-                    sm_rich_admin(['userinfo_2', $result, $name], ['userinfo_data', $id]);
-                    sm_admin(['userinfo_3'], ['userinfo_panel']);
-                } else {
-                    sm_admin(['userinfo_4']);
-                }
-            } else {
-                sm_admin(['userinfo_4']);
+            $lookup = trim(convertnumber((string) $text, true));
+            if (preg_match('/^\+98(9[0-9]{9})$/D', $lookup, $match)) {
+                $lookup = '0' . $match[1];
             }
+            if (!preg_match('/^(?:[0-9]{1,19}|\+[1-9][0-9]{6,14})$/D', $lookup) || $lookup === '0') {
+                sm_admin(['userinfo_search_invalid'], ['back_panel_all']);
+                break;
+            }
+            $where = ['number' => [$lookup, $lookup . 'off']];
+            if (ctype_digit($lookup) && $lookup[0] !== '0') {
+                $where['user_id'] = $lookup;
+            }
+            $result = $db->get('users_information', '*', ['OR' => $where]);
+            if (!$result) {
+                sm_admin(['userinfo_4'], ['back_panel_all']);
+                break;
+            }
+            $id = $result['user_id'];
+            admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
+            sm_rich_admin(['userinfo_2', $result, $bot->getChatMember($id)], ['userinfo_data', $id]);
+            sm_admin(['userinfo_3'], ['userinfo_panel']);
             break;
         case 'userinfo_2':
-            $admin_data = json_decode($admin['data'], 1);
-            $id = $admin_data['user_id'];
             switch ($text) {
                 case $key_admin['userinfo_pm']:
                     $admin_data['type'] = 'pm';
@@ -301,11 +333,9 @@ function admin_steps()
                     sm_admin(['userinfo_8'], ['back_panel']);
                     break;
                 case $key_admin['userinfo_card']:
-                    check_allow('userinfo');
                     show_user_card_panel((int) $id);
                     break;
                 case $key_admin['userinfo_phone']:
-                    check_allow('userinfo');
                     $admin_data['type'] = 'set_number';
                     admin_data(['step' => 'userinfo_3', 'data[JSON]' => $admin_data]);
                     sm_admin(['userinfo_10', get_user_setting((int) $id, 'phone_verification')], ['userinfo_phone']);
@@ -316,49 +346,50 @@ function admin_steps()
                     sm_admin(['userinfo_11'], ['back_panel']);
                     break;
                 case $key_admin['userinfo_ban']:
-                    admin_step('userinfo_2');
-                    user_set_data(['block' => 1], $id);
-                    sm_admin(['userinfo_12']);
-                    sm_to_user(['block'], null, $id);
-                    break;
                 case $key_admin['userinfo_unban']:
-                    admin_step('userinfo_2');
-                    user_set_data(['block' => 0], $id);
-                    sm_admin(['userinfo_13']);
-                    sm_to_user(['unblock'], null, $id);
+                    $block = $text === $key_admin['userinfo_ban'];
+                    admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
+                    if (user_set_data(['block' => (int) $block], $id) === false) {
+                        sm_admin(['userinfo_save_failed'], ['userinfo_panel']);
+                        break;
+                    }
+                    sm_admin([$block ? 'userinfo_12' : 'userinfo_13'], ['userinfo_panel']);
+                    if ((bool) $profile_user['block'] !== $block) {
+                        sm_to_user([$block ? 'block' : 'unblock'], null, $id);
+                    }
                     break;
                 case $key_admin['back_admin_before']:
-                    admin_step('userinfo');
+                    admin_data(['step' => 'userinfo', 'data' => 'none']);
                     sm_admin(['userinfo_1'], ['back_panel_all']);
                     break;
                 case $key_admin['userinfo']:
-                    $result = $db->get('users_information', '*', ['user_id' => $id]);
-                    $id = $result['user_id'];
-                    $name = $bot->getChatMember($id);
-                    sm_rich_admin(['userinfo_2', $result, $name], ['userinfo_data', $id]);
+                    admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
+                    sm_rich_admin(['userinfo_2', $profile_user, $bot->getChatMember($id)], ['userinfo_data', $id]);
+                    sm_admin(['userinfo_3'], ['userinfo_panel']);
+                    break;
+                default:
+                    sm_admin(['userinfo_choose_action'], ['userinfo_panel']);
                     break;
             }
             break;
         case 'userinfo_cards':
-            check_allow('userinfo');
-            $id = (int) (json_decode($admin['data'], true)['user_id'] ?? 0);
             if ($text === $key_admin['back_admin_before']) {
                 admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
                 sm_admin(['userinfo_3'], ['userinfo_panel']);
             } elseif (in_array($text, [$key_admin['userinfo_card_add'], $key_admin['userinfo_card_remove']], true)) {
                 $remove = $text === $key_admin['userinfo_card_remove'];
-                if ($remove && !user_payment_cards(get_user($id) ?: [])) {
+                if ($remove && !user_payment_cards($profile_user)) {
                     sm_admin(['userinfo_card_missing'], ['userinfo_cards']);
                     break;
                 }
                 admin_data(['step' => 'userinfo_3', 'data[JSON]' => ['user_id' => $id, 'type' => $remove ? 'remove_card' : 'set_card']]);
                 sm_admin([$remove ? 'userinfo_card_remove' : 'userinfo_9'], ['back_panel']);
+            } else {
+                sm_admin(['userinfo_choose_action'], ['userinfo_cards']);
             }
             break;
         case 'userinfo_3':
-            $admin_data = json_decode($admin['data'], 1);
-            $id = $admin_data['user_id'];
-            $type = $admin_data['type'];
+            $type = $admin_data['type'] ?? '';
             if ($text == $key_admin['back_admin_before']) {
                 if (in_array($type, ['set_card', 'remove_card'], true)) {
                     show_user_card_panel((int) $id);
@@ -368,59 +399,62 @@ function admin_steps()
                 sm_admin(['userinfo_3'], ['userinfo_panel']);
                 return;
             }
+            if ($text === $key_admin['ok_admin']) {
+                sm_admin(['userinfo_action_expired'], [$type === 'set_number' ? 'userinfo_phone' : 'back_panel']);
+                break;
+            }
             switch ($type) {
                 case 'pm':
-                    if (isset($text)) {
-                        sm_to_user(['support_pm2', $text], ['fast_support'], $id);
-                    } elseif (!support_send_media((int) $id, $message)) {
-                        sm_admin(['group_reply_failed']);
+                    if (is_string($text) && trim($text) !== '') {
+                        $sent = !empty(sm_to_user(['support_pm2', $text], ['fast_support'], $id)['ok']);
+                    } elseif (support_message_attachment($message ?? []) !== null) {
+                        $sent = support_send_media($id, $message);
+                    } else {
+                        sm_admin(['userinfo_message_invalid'], ['back_panel']);
+                        break;
+                    }
+                    if (!$sent) {
+                        sm_admin(['userinfo_message_failed'], ['back_panel']);
                         break;
                     }
                     admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
                     sm_admin(['userinfo_14'], ['userinfo_panel']);
                     break;
                 case 'discount':
-                    $text = convertnumber($text);
-                    $text = str_replace('-', '', $text);
-                    if ($text >= 0 && $text <= 100) {
-                        user_set_data(['discount' => $text], $id);
-                        admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
-                        sm_admin(['userinfo_15', $text], ['userinfo_panel']);
-                    } else {
-                        sm_admin(['userinfo_16']);
+                    $discount = parse_amount($text, false);
+                    if ($discount === null || $discount > 100) {
+                        sm_admin(['userinfo_16'], ['back_panel']);
+                        break;
                     }
+                    if (user_set_data(['discount' => $discount], $id) === false) {
+                        sm_admin(['userinfo_save_failed'], ['back_panel']);
+                        break;
+                    }
+                    admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
+                    sm_admin(['userinfo_15', $discount], ['userinfo_panel']);
                     break;
                 case 'up_coin':
-                    $text = parse_amount($text);
-                    if ($text !== null && $text > 0) {
-                        $admin_data['q'] = $text;
-                        admin_data(['step' => 'userinfo_4', 'data[JSON]' => $admin_data]);
-                        sm_admin(['userinfo_21', $text], ['ok_cancel_admin_panel']);
-                    } else {
-                        sm_admin(['userinfo_16']);
-                    }
-                    break;
                 case 'down_coin':
-                    $text = parse_amount(str_replace('-', '', (string) $text));
-                    if ($text !== null && $text > 0) {
-                        $admin_data['q'] = $text;
-                        admin_data(['step' => 'userinfo_4', 'data[JSON]' => $admin_data]);
-                        sm_admin(['userinfo_21', $text], ['ok_cancel_admin_panel']);
-                    } else {
-                        sm_admin(['userinfo_16']);
+                    $decrease = $type === 'down_coin';
+                    $amount = parse_amount($decrease ? preg_replace('/^-/', '', trim((string) $text)) : $text);
+                    if ($amount === null || $amount === '0') {
+                        sm_admin(['userinfo_invalid_balance_amount'], ['back_panel']);
+                        break;
                     }
+                    $admin_data['q'] = $amount;
+                    admin_data(['step' => 'userinfo_4', 'data[JSON]' => $admin_data]);
+                    sm_admin(['userinfo_21', $amount, $decrease], ['ok_cancel_admin_panel']);
                     break;
                 case 'set_card':
                 case 'remove_card':
-                    check_allow('userinfo');
                     $card = normalize_payment_card($text ?? '');
                     if ($card === null) {
-                        sm_admin(['userinfo_card_invalid']);
+                        sm_admin(['userinfo_card_invalid'], ['back_panel']);
                         break;
                     }
-                    $exists = in_array($card, user_payment_cards(get_user($id) ?: []), true);
+                    $exists = in_array($card, user_payment_cards($profile_user), true);
                     if (($type === 'remove_card') !== $exists) {
-                        sm_admin([$exists ? 'userinfo_card_duplicate' : 'userinfo_card_missing']);
+                        sm_admin([$exists ? 'userinfo_card_duplicate' : 'userinfo_card_missing'], ['back_panel']);
                         break;
                     }
                     $admin_data['q'] = $card;
@@ -428,48 +462,67 @@ function admin_steps()
                     sm_admin(['userinfo_22', $card, $type === 'remove_card'], ['ok_cancel_admin_panel']);
                     break;
                 case 'set_number':
-                    check_allow('userinfo');
-                    $number = trim(convertnumber((string) $text));
+                    $number = trim(convertnumber((string) $text, true));
                     if (preg_match('/^\+98(9[0-9]{9})$/D', $number, $match)) {
                         $number = '0' . $match[1];
                     }
                     if ($text === $key_admin['userinfo_phone_exempt']) {
-                        set_user_setting((int) $id, 'phone_verification', 'exempt');
+                        try {
+                            set_user_setting($id, 'phone_verification', 'exempt');
+                        } catch (Exception $error) {
+                            sm_admin(['userinfo_save_failed'], ['userinfo_phone']);
+                            break;
+                        }
                         sm_admin(['userinfo_phone_exempt'], ['userinfo_phone']);
                     } elseif ($text === $key_admin['userinfo_phone_require'] || $number === '0') {
-                        wallet_transaction(function () use ($db, $id) {
-                            $db->update('users_information', ['number' => '0'], ['user_id' => $id]);
-                            set_user_setting((int) $id, 'phone_verification', 'required');
-                            delete_user_settings((int) $id, 'sms_code');
-                            delete_user_settings((int) $id, 'sms_last');
-                        });
+                        try {
+                            wallet_transaction(function () use ($db, $id) {
+                                $db->update('users_information', ['number' => '0'], ['user_id' => $id]);
+                                set_user_setting($id, 'phone_verification', 'required');
+                                delete_user_settings($id, 'sms_code');
+                                delete_user_settings($id, 'sms_last');
+                            });
+                        } catch (Exception $error) {
+                            sm_admin(['userinfo_save_failed'], ['userinfo_phone']);
+                            break;
+                        }
                         sm_admin(['userinfo_phone_required'], ['userinfo_phone']);
                     } elseif (!preg_match('/^(?:09[0-9]{9}|\+[1-9][0-9]{6,14})$/D', $number)) {
                         sm_admin(['userinfo_phone_invalid'], ['userinfo_phone']);
                     } elseif ($db->has('users_information', ['number' => [$number, $number . 'off'], 'user_id[!]' => $id])) {
-                        sm_admin(['not_user']);
+                        sm_admin(['userinfo_phone_duplicate'], ['userinfo_phone']);
+                    } elseif (user_set_data(['number' => $number], $id) === false) {
+                        sm_admin(['userinfo_save_failed'], ['userinfo_phone']);
                     } else {
-                        user_set_data(['number' => $number], $id);
                         admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
                         sm_admin(['userinfo_20'], ['userinfo_panel']);
                     }
                     break;
                 case 'set_ref':
-                    if ($db->has('users_information', ['user_id' => $text]) && $text != $id || $text == '0') {
-                        user_set_data(['referral_id' => $text], $id);
-                        admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
-                        sm_admin(['userinfo_20'], ['userinfo_panel']);
-                    } else {
-                        sm_admin(['not_user']);
+                    $referrer = trim(convertnumber((string) $text, true));
+                    if (!preg_match('/^(?:0|[1-9][0-9]{0,18})$/D', $referrer) || $referrer === (string) $id) {
+                        sm_admin(['userinfo_ref_invalid'], ['back_panel']);
+                        break;
                     }
+                    if ($referrer !== '0' && !$db->has('users_information', ['user_id' => $referrer])) {
+                        sm_admin(['userinfo_ref_missing'], ['back_panel']);
+                        break;
+                    }
+                    if (user_set_data(['referral_id' => $referrer], $id) === false) {
+                        sm_admin(['userinfo_save_failed'], ['back_panel']);
+                        break;
+                    }
+                    admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
+                    sm_admin(['userinfo_20'], ['userinfo_panel']);
+                    break;
+                default:
+                    admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
+                    sm_admin(['userinfo_action_expired'], ['userinfo_panel']);
                     break;
             }
             break;
         case 'userinfo_4':
-            $admin_data = json_decode($admin['data'], 1);
-            $id = $admin_data['user_id'];
-            $type = $admin_data['type'];
-            $q = $admin_data['q'];
+            $type = $admin_data['type'] ?? '';
             if ($text == $key_admin['back_admin_before']) {
                 if (in_array($type, ['set_card', 'remove_card'], true)) {
                     show_user_card_panel((int) $id);
@@ -482,43 +535,48 @@ function admin_steps()
                 return;
             }
 
-            if ($text == $key_admin['ok_admin']) {
-                switch ($type) {
-                    case 'set_card':
-                    case 'remove_card':
-                        check_allow('userinfo');
-                        $remove = $type === 'remove_card';
-                        $card = normalize_payment_card($q);
-                        $changed = $card !== null && update_user_payment_card((int) $id, $card, $remove);
-                        if ($changed && !$remove) {
-                            sm_to_user(['ok_verify', $card], null, $id);
-                        }
-                        show_user_card_panel((int) $id, $changed
-                            ? ($remove ? 'userinfo_card_removed' : 'userinfo_card_added')
-                            : ($remove ? 'userinfo_card_missing' : 'userinfo_card_duplicate'));
-                        break;
-                    case 'down_coin':
-                        user_set_data(['balance[-]' => num_db($q)], $id);
-                        $us = $db->get('users_information', 'balance', ['user_id' => $id]);
-                        $old = num_calc($us + $q);
-                        $new = $us;
-                        insertTransaction('managment', $id, $old, $new, $q, 'decrease', $fid);
-                        sm_to_user(['down_coin', $q, $us], null, $id);
-                        sm_admin(['userinfo_23', $id, $q], ['userinfo_panel']);
-                        admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
-                        break;
-                    case 'up_coin':
-                        user_set_data(['balance[+]' => num_db($q)], $id);
-                        $us = $db->get('users_information', 'balance', ['user_id' => $id]);
-                        $old = num_calc($us - $q);
-                        $new = $us;
-                        insertTransaction('managment', $id, $old, $new, $q, 'increase', $fid);
-                        sm_to_user(['up_coin', $q, $us], null, $id);
-                        sm_admin(['userinfo_24', $id, $q], ['userinfo_panel']);
-                        admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
-                        break;
-                }
+            $card_action = in_array($type, ['set_card', 'remove_card'], true);
+            $q = $admin_data['q'] ?? null;
+            $value = $card_action ? normalize_payment_card($q) : parse_amount($q);
+            if ($value === null || $value === '0' || !in_array($type, ['set_card', 'remove_card', 'up_coin', 'down_coin'], true)) {
+                admin_data(['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $id]]);
+                sm_admin(['userinfo_action_expired'], ['userinfo_panel']);
+                break;
             }
+            if ($text !== $key_admin['ok_admin']) {
+                sm_admin(['userinfo_confirmation_required'], ['ok_cancel_admin_panel']);
+                break;
+            }
+            if ($card_action) {
+                $remove = $type === 'remove_card';
+                try {
+                    $changed = update_user_payment_card($id, $value, $remove);
+                } catch (Exception $error) {
+                    sm_admin(['userinfo_save_failed'], ['ok_cancel_admin_panel']);
+                    break;
+                }
+                show_user_card_panel($id, $changed
+                    ? ($remove ? 'userinfo_card_removed' : 'userinfo_card_added')
+                    : ($remove ? 'userinfo_card_missing' : 'userinfo_card_duplicate'));
+                if ($changed && !$remove) {
+                    sm_to_user(['ok_verify', $value], null, $id);
+                }
+                break;
+            }
+
+            $decrease = $type === 'down_coin';
+            try {
+                $balance = confirm_admin_wallet_change((int) $fid, $id, $admin['data'], $value, $decrease);
+            } catch (Exception $error) {
+                sm_admin(['userinfo_save_failed'], ['ok_cancel_admin_panel']);
+                break;
+            }
+            if ($balance === null) {
+                sm_admin(['userinfo_action_expired']);
+                break;
+            }
+            sm_admin([$decrease ? 'userinfo_23' : 'userinfo_24', $id, $value], ['userinfo_panel']);
+            sm_to_user([$type, $value, $balance], null, $id);
             break;
         case 'settings':
             switch ($text) {

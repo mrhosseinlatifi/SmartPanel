@@ -25,7 +25,7 @@ function admin_text()
             break;
         case $key_admin['userinfo']:
             check_allow('userinfo');
-            admin_step('userinfo');
+            admin_data(['step' => 'userinfo', 'data' => 'none']);
             sm_admin(['userinfo_1'], ['back_panel_all']);
             break;
         case $key_admin['settings']:

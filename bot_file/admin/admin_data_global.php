@@ -175,7 +175,11 @@ function admin_data_global()
             break;
         case text_starts_with($data, 'adminupuser_'):
             check_allow('userinfo');
-            $id = str_replace('adminupuser_', '', $data);
+            if (!preg_match('/^adminupuser_([1-9][0-9]{0,18})$/D', $data, $match)) {
+                alert_admin(['userinfo_action_expired'], true);
+                break;
+            }
+            $id = $match[1];
             $res = $db->get('users_information', '*', ['user_id' => $id]);
             if (!$res) {
                 alert_admin(['userinfo_4'], true);
@@ -186,60 +190,41 @@ function admin_data_global()
             alert_admin(['none']);
             break;
         case text_starts_with($data, 'adminorder_'):
-            $str = str_replace('adminorder_', '', $data);
-            $ex = explode('_', $str);
-            $id = $ex[1];
-            $page = 10;
-            $now = $ex[0];
-            $nex = $now + $page;
-            $bef = $now - $page;
-            $result = null;
-            $c = 0;
-            $result = $db->select('orders', '*', ['user_id' => $id, 'ORDER' => ['id' => 'DESC'], 'LIMIT' => [$now, $page]]);
-            $c = $db->count('orders', ['user_id' => $id]) ?? 0;
-            edt_rich_admin(['userinfo_orders', $result, $id, $nex, $page, $c, $db, $api], ['userinfo_data_page', 'adminorder', $c, $id, $nex, $bef]);
-            alert_admin(['none']);
-            break;
         case text_starts_with($data, 'adminpayment_'):
-            $str = str_replace('adminpayment_', '', $data);
-            $ex = explode('_', $str);
-            $id = $ex[1];
-            $page = 10;
-            $now = $ex[0];
-            $nex = $now + $page;
-            $bef = $now - $page;
-            $result = null;
-            $c = 0;
-            $payment_types = ['payment', 'payment_offline'];
-            $result = $db->select('transactions', '*', ['user_id' => $id, 'ORDER' => ['id' => 'DESC'], 'LIMIT' => [$now, $page], 'type' => $payment_types]);
-            $c = $db->count('transactions', ['user_id' => $id, 'type' => $payment_types]) ?? 0;
-            edt_rich_admin(['userinfo_payments', $result, $id, $nex, $page, $c], ['userinfo_data_page', 'adminpayment', $c, $id, $nex, $bef]);
-            alert_admin(['none']);
-            break;
         case text_starts_with($data, 'admintrans_'):
-            $str = str_replace('admintrans_', '', $data);
-            $ex = explode('_', $str);
-            $id = $ex[1];
+            if (!preg_match('/^(adminorder|adminpayment|admintrans)_([0-9]{1,10})_([1-9][0-9]{0,18})$/D', $data, $match)) {
+                alert_admin(['userinfo_action_expired'], true);
+                break;
+            }
+            [, $report, $offset, $id] = $match;
+            if (!$db->has('users_information', ['user_id' => $id])) {
+                alert_admin(['userinfo_4'], true);
+                break;
+            }
+
+            $where = ['user_id' => $id];
+            [$table, $template] = match ($report) {
+                'adminorder' => ['orders', 'userinfo_orders'],
+                'adminpayment' => ['transactions', 'userinfo_payments'],
+                'admintrans' => ['transactions', 'userinfo_trs'],
+            };
+            if ($report === 'adminpayment') {
+                $where['type'] = ['payment', 'payment_offline'];
+            } elseif ($report === 'admintrans') {
+                $where['type'] = ['gift', 'gift_code', 'gift_payout', 'gift_move', 'managment', 'send_balance', 'receive_balance', 'orders', 'orders_back'];
+            }
             $page = 10;
-            $now = $ex[0];
+            $c = (int) $db->count($table, $where);
+            $now = min(intdiv((int) $offset, $page), intdiv(max(0, $c - 1), $page)) * $page;
             $nex = $now + $page;
             $bef = $now - $page;
-            $result = null;
-            $c = 0;
-            $balance_log_types = [
-                'gift',
-                'gift_code',
-                'gift_payout',
-                'gift_move',
-                'managment',
-                'send_balance',
-                'receive_balance',
-                'orders',
-                'orders_back'
-            ];
-            $result = $db->select('transactions', '*', ['user_id' => $id, 'ORDER' => ['id' => 'DESC'], 'LIMIT' => [$now, $page], 'type' => $balance_log_types]);
-            $c = $db->count('transactions', ['user_id' => $id, 'type' => $balance_log_types]);
-            edt_rich_admin(['userinfo_trs', $result, $id, $nex, $page, $c], ['userinfo_data_page', 'admintrans', $c, $id, $nex, $bef]);
+            $result = $db->select($table, '*', $where + ['ORDER' => ['id' => 'DESC'], 'LIMIT' => [$now, $page]]);
+            $message = [$template, $result, $id, $nex, $page, $c];
+            if ($report === 'adminorder') {
+                $message[] = $db;
+                $message[] = $api;
+            }
+            edt_rich_admin($message, ['userinfo_data_page', $report, $c, $id, $nex, $bef]);
             alert_admin(['none']);
             break;
         case text_starts_with($data, 'verifycard-'):

@@ -707,19 +707,23 @@ function broadcast_audience_counts(int $as_of): array
     global $db;
 
     $params = [':as_of' => $as_of];
-    $columns = ['COUNT(*) AS total'];
+    $available = 'u.block = 0 AND u.block_bot = 0';
+    $columns = [
+        "COUNT(CASE WHEN $available THEN 1 END) AS total",
+        'COUNT(CASE WHEN u.block_bot = 1 THEN 1 END) AS blocked_bot',
+    ];
     foreach (broadcast_filter_options() as $filter => $options) {
         foreach (array_keys($options) as $value) {
             $condition = broadcast_filter_condition($filter, $value, $as_of, $params);
             if ($condition !== null) {
-                $columns[] = "COUNT(CASE WHEN $condition THEN 1 END) AS {$filter}_{$value}";
+                $columns[] = "COUNT(CASE WHEN $available AND ($condition) THEN 1 END) AS {$filter}_{$value}";
             }
         }
     }
 
     $columns = implode(', ', $columns);
     return $db->query(
-        "SELECT $columns FROM <users_information> AS u WHERE u.block = 0 AND u.block_bot = 0 AND u.join_date <= :as_of",
+        "SELECT $columns FROM <users_information> AS u WHERE u.join_date <= :as_of",
         $params
     )->fetch(PDO::FETCH_ASSOC);
 }

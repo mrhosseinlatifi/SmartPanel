@@ -304,7 +304,10 @@ function referral_commission_order(array $order)
 
 function normalize_payment_card($value): ?string
 {
-    $card = preg_replace('/[\s-]+/u', '', convertnumber((string) $value));
+    if (!is_string($value) && !is_int($value)) {
+        return null;
+    }
+    $card = preg_replace('/[\s-]+/u', '', convertnumber((string) $value, true));
     return preg_match('/^[0-9]{16,19}$/D', $card ?? '') ? $card : null;
 }
 
@@ -507,6 +510,33 @@ function wallet_user_for_update($user_id): ?array
 
     $row = $db->query('SELECT * FROM <users_information> WHERE user_id = :id FOR UPDATE', [':id' => (int) $user_id])->fetch(PDO::FETCH_ASSOC);
     return $row ?: null;
+}
+
+function confirm_admin_wallet_change(int $admin_id, int $user_id, string $pending_data, string $amount, bool $decrease): ?string
+{
+    global $db;
+
+    return wallet_transaction(function () use ($db, $admin_id, $user_id, $pending_data, $amount, $decrease) {
+        $claim = $db->update('admins', ['step' => 'userinfo_2', 'data[JSON]' => ['user_id' => $user_id]], [
+            'user_id' => $admin_id, 'step' => 'userinfo_4', 'data' => $pending_data,
+        ]);
+        if (!$claim->rowCount()) {
+            return null;
+        }
+
+        $user = wallet_user_for_update($user_id);
+        if (!$user) {
+            throw new RuntimeException('User disappeared before the balance adjustment.');
+        }
+        $operation = $decrease ? 'balance[-]' : 'balance[+]';
+        $changed = $db->update('users_information', [$operation => $amount], ['user_id' => $user_id]);
+        $balance = $db->get('users_information', 'balance', ['user_id' => $user_id]);
+        $type = $decrease ? 'decrease' : 'increase';
+        if (!$changed->rowCount() || !insertTransaction('managment', $user_id, $user['balance'], $balance, $amount, $type, $admin_id)) {
+            throw new RuntimeException('The balance adjustment could not be recorded.');
+        }
+        return (string) $balance;
+    });
 }
 
 function wallet_invoice_for_update($id): ?array

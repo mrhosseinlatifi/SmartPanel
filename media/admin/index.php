@@ -443,7 +443,8 @@ trait main_admin_text
             case 'sendall_audience_stats':
                 [$stats, $selection] = $data;
                 $total = number_format($stats['total']);
-                $t = "👥 آمار مخاطبان ارسال همگانی\n\nهمهٔ کاربران در دسترس: {$total} نفر";
+                $blocked = number_format($stats['blocked_bot']);
+                $t = "👥 آمار مخاطبان ارسال همگانی\n\nهمهٔ کاربران در دسترس: {$total} نفر\nبلاک ربات یا حساب غیرفعال: {$blocked} نفر";
                 $t .= "\n\n<b>فعالیت کاربران</b>";
                 foreach (broadcast_filter_options()['activity'] as $value => $label) {
                     $count = number_format($stats["activity_{$value}"]);
@@ -623,11 +624,32 @@ trait main_admin_text
             case 'userinfo_4':
                 $t = "❌ این کاربر عضو ربات نمی‌باشد.";
                 break;
+            case 'userinfo_search_invalid':
+                $t = 'آیدی عددی یا شمارهٔ همراه کاربر را وارد کنید.';
+                break;
+            case 'userinfo_choose_action':
+                $t = 'یکی از دکمه‌های همین منو را انتخاب کنید.';
+                break;
+            case 'userinfo_action_expired':
+                $t = 'این تأیید دیگر معتبر نیست. گزینهٔ موردنظر را دوباره انتخاب کنید.';
+                break;
+            case 'userinfo_confirmation_required':
+                $t = 'برای ثبت تغییر، تأیید را بزنید یا به منوی قبل برگردید.';
+                break;
+            case 'userinfo_save_failed':
+                $t = 'تغییر ثبت نشد. دوباره تلاش کنید.';
+                break;
             case 'userinfo_5':
                 $t = "✉️ پیام خود را ارسال کنید:";
                 break;
+            case 'userinfo_message_invalid':
+                $t = 'متن، عکس، ویدیو، صدا یا فایل بفرستید.';
+                break;
+            case 'userinfo_message_failed':
+                $t = 'ارسال پیام به کاربر ناموفق بود. دوباره تلاش کنید.';
+                break;
             case 'userinfo_6':
-                $t = "🔢 مقدار تخفیف مخصوص را وارد کنید. عدد صفر بدون تخفیف است.";
+                $t = '🔢 درصد تخفیف را به‌صورت عدد صحیح از ۰ تا ۱۰۰ وارد کنید. صفر یعنی بدون تخفیف.';
                 break;
             case 'userinfo_7':
                 $t = "💰 مقدار تومان برای افزایش را ارسال کنید:";
@@ -655,6 +677,9 @@ trait main_admin_text
             case 'userinfo_phone_invalid':
                 $t = '❌ شمارهٔ همراه را با ۰۹ یا با کد کشور مانند ‎+98 وارد کنید.';
                 break;
+            case 'userinfo_phone_duplicate':
+                $t = 'این شماره برای کاربر دیگری ثبت شده است.';
+                break;
             case 'userinfo_cards':
                 $t = $data ? "💳 کارت‌های تأییدشدهٔ کاربر\n\n<code>" . implode("</code>\n<code>", $data) . '</code>'
                     : '💳 کاربر کارت تأییدشده‌ای ندارد.';
@@ -680,6 +705,12 @@ trait main_admin_text
             case 'userinfo_11':
                 $t = "👥 آیدی عددی معرف کاربر را وارد کنید. در صورت وارد کردن 0، کاربر بدون معرف محاسبه می‌شود.";
                 break;
+            case 'userinfo_ref_invalid':
+                $t = 'آیدی عددیِ یک کاربر دیگر را وارد کنید یا برای حذف معرف ۰ بفرستید.';
+                break;
+            case 'userinfo_ref_missing':
+                $t = 'کاربری با آیدی واردشده برای معرف پیدا نشد.';
+                break;
             case 'userinfo_12':
                 $t = "🚫 مسدود شد.";
                 break;
@@ -693,7 +724,10 @@ trait main_admin_text
                 $t = "✅ $data% برای کاربر ثبت شد.";
                 break;
             case 'userinfo_16':
-                $t = "🔢 لطفاً یک عدد بالای صفر و کمتر از 100 ارسال کنید.";
+                $t = '🔢 درصد تخفیف باید عددی صحیح بین ۰ تا ۱۰۰ باشد.';
+                break;
+            case 'userinfo_invalid_balance_amount':
+                $t = '💰 مبلغ را به تومان و به‌صورت عددی بزرگ‌تر از صفر وارد کنید. برای مثال ۵۰٬۰۰۰ را بفرستید.';
                 break;
             case 'userinfo_payments':
                 $result = $data[0];
@@ -847,9 +881,15 @@ trait main_admin_text
                 $t = "✅ ثبت شد.";
                 break;
             case 'userinfo_21':
-                $data = nformat($data);
-                $t = "💰 مقدار وارد شده: $data تومان
-در صورت صحیح بودن، تایید کنید؟";
+                if (!is_array($data)) {
+                    $amount = nformat($data, 10);
+                    $t = "💰 مبلغ {$amount} تومان را تأیید می‌کنید؟";
+                    break;
+                }
+                [$amount, $decrease] = $data;
+                $amount = nformat($amount, 10);
+                $action = $decrease ? 'کاهش' : 'افزایش';
+                $t = "💰 {$action} موجودی به مبلغ {$amount} تومان را تأیید می‌کنید؟";
                 break;
             case 'userinfo_22':
                 $card = $data[0];
