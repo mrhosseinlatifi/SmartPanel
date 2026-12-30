@@ -121,6 +121,27 @@ function payment_link_valid($file, $code, $action, $sig)
     return $since > 0 && $created > 0 && $created < $since;
 }
 
+function payment_expiry_seconds(): int
+{
+    $minutes = filter_var(get_option('payment_expiry_minutes', 2880), FILTER_VALIDATE_INT, [
+        'options' => ['min_range' => 1, 'max_range' => intdiv(PHP_INT_MAX, 60)],
+    ]);
+    return ($minutes === false ? 2880 : $minutes) * 60;
+}
+
+function expire_unpaid_payments(?int $id = null): void
+{
+    global $db;
+
+    $now = time();
+    $where = ['type' => 'payment', 'status' => [2, 3], 'date[<]' => $now - payment_expiry_seconds()];
+    if ($id !== null) {
+        $where['id'] = $id;
+    }
+
+    $db->update('transactions', ['status' => 4, 's_date' => $now], $where);
+}
+
 function redirect_payment($url)
 {
     global $idbot;
@@ -587,7 +608,8 @@ function settle_gateway_payment(int $transactionId, string $trackingCode, string
         if ((int) $invoice['status'] === 1 && (string) $invoice['tracking_code'] === $trackingCode) {
             return ['duplicate' => true];
         }
-        if ((int) $invoice['status'] !== 3 || $db->has('transactions', [
+        // A gateway can confirm a payment after its link has expired.
+        if (!in_array((int) $invoice['status'], [3, 4], true) || $db->has('transactions', [
             'tracking_code' => $trackingCode, 'type' => 'payment', 'status' => 1,
             'getway' => $paymentGateway, 'id[!]' => $transactionId,
         ])) {

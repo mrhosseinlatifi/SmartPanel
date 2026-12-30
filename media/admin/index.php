@@ -757,7 +757,12 @@ trait main_admin_text
                             $stp = '✅ موفق';
                             $codes = '#' . $row['id'] . ($row['tracking_code'] ? '<br/><code>' . escapeHtml((string) $row['tracking_code']) . '</code>' : '');
                         } else {
-                            $stp = [0 => '❌ ناموفق', 2 => '⏳ منتظر پرداخت', 3 => '⏳ انتظار برگشت'][$row['status']] ?? $row['status'];
+                            $stp = [
+                                0 => '❌ ناموفق',
+                                2 => '⏳ منتظر پرداخت',
+                                3 => '⏳ انتظار برگشت',
+                                4 => '⌛ منقضی شده',
+                            ][$row['status']] ?? $row['status'];
                         }
                         if ($ip !== '') {
                             $gateway .= "<br/>🌐 {$ip}";
@@ -2877,6 +2882,9 @@ $data";
 ⏰ آخرین کرون سفارشات: $cron_done
 ⏰ آخرین کرون خودکار: $cron_auto
 برای دریافت لینک کرون‌ها: /cron_link";
+                break;
+            case 'cron_link_busy':
+                $t = '⏳ دریافت توکن کرون در حال انجام است. چند ثانیه دیگر /cron_link را بفرستید.';
                 break;
             case 'cron_link':
                 $se  = type_text($data['0'], 'c');

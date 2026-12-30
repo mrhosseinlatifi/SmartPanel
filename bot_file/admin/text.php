@@ -74,7 +74,11 @@ function admin_text()
             sm_admin(['last_cron', $cron, $cron_done, $cron_auto]);
             break;
         case '/cron_link':
-            $tok = get_cron_token();
+            $tok = get_cron_token(true);
+            if ($tok === '') {
+                sm_admin(['cron_link_busy']);
+                break;
+            }
             $se  = 'https://' . $domin . '/send.php?token=' . $tok;
             $se2 = 'https://' . $domin . '/orders.php?token=' . $tok;
             $se3 = 'https://' . $domin . '/cron.php?token=' . $tok;

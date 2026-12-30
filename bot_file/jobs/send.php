@@ -171,7 +171,7 @@ function isBlockedBroadcastRecipient(array $response): bool
         || stripos($description, 'user is deactivated') !== false);
 }
 
-check_cron_token();
+check_cron_token(true);
 runtime_perf_begin('broadcast');
 
 $worker_lock = 'broadcast_worker_' . md5(db_name . ':' . prefix);

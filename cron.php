@@ -10,7 +10,7 @@ require_once ROOTPATH . "/api/api.php";
 require_once ROOTPATH . "/include/domin.php";
 require_once ROOTPATH . '/media/index.php';
 
-check_cron_token();
+check_cron_token(true);
 
 $bot = new hkbot(Token);
 media_admin_instance();
@@ -28,6 +28,12 @@ if (get_option('cron_auto_lock', 0)) {
 
 update_option('cron_auto_lock', 1);
 update_option('cron_auto_last', time());
+
+try {
+    expire_unpaid_payments();
+} catch (\Throwable $e) {
+    error_log(media_text('diagnostics.cron_payment_expiry_failed', ['error' => $e->getMessage()]));
+}
 
 run_auto_usd_rate_update($bot, $db);
 

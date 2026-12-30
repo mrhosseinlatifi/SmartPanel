@@ -1,13 +1,34 @@
 <?php
 
-function get_cron_token()
+function get_cron_token(bool $initialize_if_missing = false): string
 {
-    return get_option('cron_token', '');
+    global $db;
+
+    $row = $db->get('setting_options', ['option_value'], ['option_key' => 'cron_token']);
+    $token = $row['option_value'] ?? '';
+    if ($token !== '' || !$initialize_if_missing) {
+        return $token;
+    }
+
+    return db_named_lock('cron_token', 5, static function () use ($db): string {
+        // Another request may have created the token while this request waited for the lock.
+        $row = $db->get('setting_options', ['option_value'], ['option_key' => 'cron_token']);
+        $token = $row['option_value'] ?? '';
+        $store = &option_store();
+        $store['rows']['cron_token'] = $row ? $token : false;
+
+        if ($token === '') {
+            $token = bin2hex(random_bytes(20));
+            update_option('cron_token', $token);
+        }
+
+        return $token;
+    }) ?? '';
 }
 
-function check_cron_token()
+function check_cron_token(bool $initialize_if_missing = false): void
 {
-    $token = get_cron_token();
+    $token = get_cron_token($initialize_if_missing);
     $given = $_GET['token'] ?? '';
     if ($token === '' || !is_string($given) || !hash_equals($token, $given)) {
         header('Content-Type: text/plain; charset=utf-8');

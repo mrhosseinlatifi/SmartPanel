@@ -49,13 +49,15 @@ if ($type === 'get') {
                     $decode_data['payment'] = $paymentEn;
                     $decode_data['price_amount'] = $amount_usd;
 
-                    $db->update('transactions', [
+                    $saved = $db->update('transactions', [
                         'status' => 3,
                         'data[JSON]' => $decode_data,
-                        'tracking_code' => $trackid,
+                        'tracking_code' => (string) $trackid,
                         'getway' => $paymentEn,
-                        'type' => 'payment'
-                    ], ['id' => $code]);
+                    ], $invoice_where + ['status' => 2, 'date[>=]' => time() - $ttl]);
+                    if (!$saved || !$saved->rowCount()) {
+                        return false;
+                    }
 
                     redirect_payment($payment_url);
                 } else {

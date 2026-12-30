@@ -400,7 +400,7 @@ function user_step()
                     if ($text >= $min_crypto && $text <= $max_crypto) {
                         $result = $db->has('payment_gateways', ['status' => 1, 'type' => 'crypto']);
                         if ($result) {
-                            $ttl = (int) get_option('payment_link_ttl', 3600);
+                            $ttl = payment_expiry_seconds();
                             $min_remaining = (int) get_option('payment_link_min_remaining', 600);
                             $recent_threshold = time() - $ttl;
 
@@ -1269,7 +1269,7 @@ function user_step()
                         if (!require_payment_card_verification($user, !empty($section_status['payment']['verify_card']), $text)) {
                             $result = $db->has('payment_gateways', ['status' => 1, 'type' => 'IRT']);
                             if ($result) {
-                                $ttl = (int) get_option('payment_link_ttl', 3600);
+                                $ttl = payment_expiry_seconds();
                                 $min_remaining = (int) get_option('payment_link_min_remaining', 600);
                                 $recent_threshold = time() - $ttl;
 

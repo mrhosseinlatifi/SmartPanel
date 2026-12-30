@@ -290,6 +290,9 @@ $discount_tx
                     case '0':
                         $stp = '❌ ناموفق';
                         break;
+                    case '4':
+                        $stp = '⌛ منقضی شده';
+                        break;
                     default:
                         $t = '';
                         break 2;

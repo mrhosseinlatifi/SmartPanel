@@ -82,6 +82,7 @@ return [
         'webhook_curl_failed' => 'Webhook CURL ERROR: {error}',
         'webhook_http_error' => 'Webhook CURL HTTP ERROR: {status}',
         'cron_auto_update_failed' => 'cron.php: auto update failed - {error}',
+        'cron_payment_expiry_failed' => 'cron.php: payment expiry failed - {error}',
         'cron_daily_job_failed' => 'cron.php: daily job failed - {error}',
         'supplier_operation_failed' => 'Supplier {api} {operation} failed: {error}',
     ],

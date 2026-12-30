@@ -59,13 +59,15 @@ if ($type === 'get') {
                     $decode_data['ip'] = $ip;
                     $decode_data['payment'] = $paymentEn;
 
-                    $db->update('transactions', [
+                    $saved = $db->update('transactions', [
                         'status' => 3,
                         'data[JSON]' => $decode_data,
-                        'tracking_code' => $trackid,
+                        'tracking_code' => (string) $trackid,
                         'getway' => $paymentEn,
-                        'type' => 'payment'
-                    ], ['id' => $code]);
+                    ], $invoice_where + ['status' => 2, 'date[>=]' => time() - $ttl]);
+                    if (!$saved || !$saved->rowCount()) {
+                        return false;
+                    }
 
                     redirect_payment($responseResult['url']);
                 } else {
@@ -108,7 +110,7 @@ if ($type === 'get') {
 
     if (!empty(file_get_contents('php://input'))) {
         $result_ipn = true;
-        switch ($payment['status']) {
+        switch ($step) {
             case 1:
                 break;
             case 3:
@@ -160,7 +162,7 @@ if ($type === 'get') {
                 break;
         }
     } else {
-        switch ($payment['status']) {
+        switch ($step) {
             case 1:
                 break;
             case 3:

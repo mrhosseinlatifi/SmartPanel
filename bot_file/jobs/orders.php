@@ -277,7 +277,7 @@ function order_repair_user_receipt_history(): void
     }
 }
 
-check_cron_token();
+check_cron_token(true);
 runtime_perf_begin('orders');
 
 $ran = order_worker_lock(function () {

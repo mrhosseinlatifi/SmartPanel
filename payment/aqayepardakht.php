@@ -40,13 +40,15 @@ if ($type === 'get') {
                     $trackid = (string) $response['transid'];
                     $decode_data['ip'] = $ip;;
                     $decode_data['payment'] = $paymentEn;
-                    $db->update('transactions', [
+                    $saved = $db->update('transactions', [
                         'status' => 3,
                         'data[JSON]' => $decode_data,
-                        'tracking_code' => $trackid,
+                        'tracking_code' => (string) $trackid,
                         'getway' => $paymentEn,
-                        'type' => 'payment'
-                    ], ['id' => $code]);
+                    ], $invoice_where + ['status' => 2, 'date[>=]' => time() - $ttl]);
+                    if (!$saved || !$saved->rowCount()) {
+                        return false;
+                    }
                     redirect_payment(AQAYEPARDAKHT_PAYMENT_URL . $trackid);
                 } else {
                     $msg = $response['code'] ?? 'Invalid gateway response';

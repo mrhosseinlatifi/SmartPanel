@@ -31,13 +31,15 @@ if ($type === 'get') {
                     $tracking_code = $result['response'];
                     $decode_data['ip'] = getip();
                     $decode_data['payment'] = $paymentEn;
-                    $db->update('transactions', [
+                    $saved = $db->update('transactions', [
                         'status' => 3,
-                        'tracking_code' => $tracking_code,
-                        'getway' => $paymentEn,
                         'data[JSON]' => $decode_data,
-                        'type' => 'payment'
-                    ], ['id' => $code]);
+                        'tracking_code' => (string) $tracking_code,
+                        'getway' => $paymentEn,
+                    ], $invoice_where + ['status' => 2, 'date[>=]' => time() - $ttl]);
+                    if (!$saved || !$saved->rowCount()) {
+                        return false;
+                    }
 
                     $url = str_replace('NUMBER', $tracking_code, BITPAY_PAYMENT_URL);
                     redirect_payment($url);
